@@ -4927,9 +4927,2624 @@ if(typeof globalThis!=='undefined')globalThis.VentDXF=VentDXF;
     const faces=[],lines=[],points=new Map();
     function point(x,y,z){
       const v=[x,y,z].map(n=>n===0?0:n);
-      if(!v.e
-... 139884 bytes omitted ...
-dex,'Seite auswählen.');
+      if(!v.every(Number.isFinite))throw Error('Die Eckwinkelmaße ergeben ungültige Koordinaten.');
+      const key=v.join(',');if(points.has(key))return points.get(key);points.set(key,v);return v;
+    }
+    function face(raw,outward){
+      const loop=[];for(const v of raw)if(loop[loop.length-1]!==v)loop.push(v);
+      if(loop.length>1&&loop[0]===loop[loop.length-1])loop.pop();
+      if(loop.length<3)throw Error('Die Eckwinkelmaße ergeben eine zusammengefallene Fläche.');
+      let n=[0,0,0];
+      for(let i=1;i<loop.length-1;i++){const m=cross(sub(loop[i],loop[0]),sub(loop[i+1],loop[0]));n=n.map((v,j)=>v+m[j]);}
+      if(dot(n,outward)<0)loop.reverse();
+      for(let i=1;i<loop.length-1;i++){
+        const area=Math.hypot(...cross(sub(loop[i],loop[0]),sub(loop[i+1],loop[0])));
+        if(!Number.isFinite(area)||area===0)throw Error('Die Eckwinkelmaße sind für eine stabile Fläche numerisch zu klein.');
+        faces.push([loop[0],loop[i],loop[i+1]]);
+      }
+    }
+    const angleOf=(y,z)=>(Math.atan2(z-c,y-c)+TAU)%TAU;
+    const corners=[[f,f],[-a,f],[-a,0],[0,0],[0,-a],[f,-a]];
+    const vertices=corners.map(([y,z])=>({y,z,angle:angleOf(y,z)})).sort((u,v)=>u.angle-v.angle);
+    const angles=Array.from({length:SEGMENTS},(_,i)=>i*TAU/SEGMENTS);
+    const circle=(x,angle)=>{const [dy,dz]=trig(angle);return point(x,c+r*dy,c+r*dz);};
+    function outer(x,angle){
+      const wrapped=angle===TAU?0:angle;
+      const corner=vertices.find(v=>Math.abs(v.angle-wrapped)<1e-12);
+      if(corner)return point(x,corner.y,corner.z);
+      const [dy,dz]=trig(wrapped),candidates=[];
+      if(dy>0)candidates.push({d:(f-c)/dy,y:f});
+      else if(dy<0)candidates.push({d:(-a-c)/dy,y:-a});
+      if(dz>0)candidates.push({d:(f-c)/dz,z:f});
+      else if(dz<0)candidates.push({d:(-a-c)/dz,z:-a});
+      // Entering the removed lower-left quadrant ends the ray at the
+      // re-entrant L boundary, before the enclosing rectangle if applicable.
+      if(dy<0&&dz<0){const y0=-c/dy,z0=-c/dz;candidates.push(y0>=z0?{d:y0,y:0}:{d:z0,z:0});}
+      candidates.sort((u,v)=>u.d-v.d);const hit=candidates[0];
+      return point(x,hit.y===undefined?c+hit.d*dy:hit.y,hit.z===undefined?c+hit.d*dz:hit.z);
+    }
+    const outerFront=[],innerFront=angles.map(angle=>circle(0,angle)),innerBack=angles.map(angle=>circle(-t,angle));
+    for(let i=0;i<SEGMENTS;i++){
+      const start=angles[i],end=i===SEGMENTS-1?TAU:angles[i+1],j=(i+1)%SEGMENTS;
+      const extra=vertices.filter(v=>v.angle>start+1e-12&&v.angle<end-1e-12);
+      const front=[outer(0,start),...extra.map(v=>point(0,v.y,v.z)),outer(0,end)];
+      outerFront.push(...front.slice(0,-1));
+      face([...front,innerFront[j],innerFront[i]],[1,0,0]);
+      face([...front.map(v=>point(-t,v[1],v[2])),innerBack[j],innerBack[i]],[-1,0,0]);
+      const midY=(innerFront[i][1]+innerFront[j][1])/2,midZ=(innerFront[i][2]+innerFront[j][2])/2;
+      face([innerFront[i],innerFront[j],innerBack[j],innerBack[i]],[0,c-midY,c-midZ]);
+    }
+    const outerBack=outerFront.map(v=>point(-t,v[1],v[2]));
+    for(let i=0;i<outerFront.length;i++){
+      const j=(i+1)%outerFront.length,u=outerFront[i],v=outerFront[j];
+      face([u,v,outerBack[j],outerBack[i]],[0,v[2]-u[2],u[1]-v[1]]);
+    }
+    for(const loop of [outerFront,outerBack,innerFront,innerBack])lines.push([...loop,loop[0]]);
+    for(const [y,z] of corners)lines.push([point(0,y,z),point(-t,y,z)]);
+    for(let i=0;i<SEGMENTS;i+=SEGMENTS/4)lines.push([innerFront[i],innerBack[i]]);
+    return {faces,lines,ports:[]};
+  }
+  function vector(v,label){
+    if(!Array.isArray(v)||v.length!==3||!v.every(n=>typeof n==='number'&&Number.isFinite(n)))throw Error(label+' benötigt drei endliche Zahlen.');
+    return v.slice();
+  }
+  function unit(v,label){
+    const a=vector(v,label),length=Math.hypot(...a);
+    if(!Number.isFinite(length)||length<1e-10)throw Error(label+' darf kein Nullvektor sein.');
+    return scale(a,1/length);
+  }
+  function portFrame(port,label){
+    if(!port||port.shape!=='rect')throw Error(label+' ist kein rechteckiger Kanalanschluss.');
+    for(const key of ['b','h'])if(typeof port[key]!=='number'||!Number.isFinite(port[key])||port[key]<=0||port[key]>MAX_DIMENSION)
+      throw Error(label+' benötigt positive, endliche Rechteckmaße bis 1.000.000.000 mm.');
+    const origin=vector(port.p,label+' (Position)'),n=unit(port.n,label+' (Normale)'),hint=unit(port.up,label+' (Hochachse)');
+    const projection=sub(hint,scale(n,dot(hint,n)));
+    if(Math.hypot(...projection)<1e-8)throw Error(label+': Normale und Hochachse dürfen nicht parallel sein.');
+    const up=unit(projection,label+' (Hochachse)'),y=unit(cross(up,n),label+' (Querachse)');
+    return {origin,n,y,up:unit(cross(n,y),label+' (Hochachse)')};
+  }
+  function connectionFrame(port,p){
+    const f=Number(p.flange),depth=FRAME_THICKNESS,halfB=port.b/2,halfH=port.h/2,r=hole(p)/2;
+    const faces=[],lines=[],points=new Map();
+    function point(x,y,z){
+      const v=[x,y,z].map(n=>n===0?0:n),key=v.join(',');
+      if(points.has(key))return points.get(key);points.set(key,v);return v;
+    }
+    function box(y0,y1,z0,z1){
+      const a=point(0,y0,z0),b=point(0,y1,z0),c=point(0,y1,z1),d=point(0,y0,z1);
+      const e=point(-depth,y0,z0),g=point(-depth,y1,z0),h=point(-depth,y1,z1),i=point(-depth,y0,z1);
+      faces.push([a,b,c,d],[i,h,g,e],[a,e,g,b],[b,g,h,c],[c,h,i,d],[d,i,e,a]);
+      lines.push([a,b,c,d,a],[e,g,h,i,e],[a,e],[b,g],[c,h],[d,i]);
+    }
+    // Four non-overlapping profile rails leave the full b × h air opening free.
+    box(-halfB,halfB,halfH,halfH+f);
+    box(-halfB,halfB,-halfH-f,-halfH);
+    box(-halfB-f,-halfB,-halfH,halfH);
+    box(halfB,halfB+f,-halfH,halfH);
+    const sideSegments=SEGMENTS/4;
+    const holeOffsets=Array.from({length:SEGMENTS},(_,i)=>trig(i*TAU/SEGMENTS).map(value=>r*value));
+    function cornerBlock(y0,y1,z0,z1){
+      const centerY=(y0+y1)/2,centerZ=(z0+z1)/2;
+      const back=([,y,z])=>point(-depth,y,z);
+      const outerFront=[point(0,y1,z1),point(0,y0,z1),point(0,y0,z0),point(0,y1,z0)];
+      const outerBack=outerFront.map(back);
+      const innerFront=holeOffsets.map(([dy,dz])=>point(0,centerY+dy,centerZ+dz));
+      const innerBack=innerFront.map(back);
+      for(let index=0;index<SEGMENTS;index++){
+        const next=(index+1)%SEGMENTS;
+        faces.push([innerFront[index],innerFront[next],innerBack[next],innerBack[index]]);
+      }
+      // A plate sector runs from one square corner to the next and back
+      // along the same hole edges. Its concave outline leaves the hole open.
+      for(let side=0;side<4;side++){
+        const next=(side+1)%4;
+        const arc=Array.from({length:sideSegments+1},(_,i)=>(sideSegments*side+sideSegments/2+i)%SEGMENTS);
+        faces.push([outerFront[side],outerFront[next],...arc.map(i=>innerFront[i]).reverse()]);
+        faces.push([outerBack[side],...arc.map(i=>innerBack[i]),outerBack[next]]);
+        faces.push([outerFront[side],outerBack[side],outerBack[next],outerFront[next]]);
+      }
+      for(const loop of [outerFront,outerBack,innerFront,innerBack])lines.push([...loop,loop[0]]);
+    }
+    for(const [y0,y1] of [[-halfB-f,-halfB],[halfB,halfB+f]]){
+      cornerBlock(y0,y1,-halfH-f,-halfH);
+      cornerBlock(y0,y1,halfH,halfH+f);
+    }
+    return {faces,lines};
+  }
+  function cornerOutline(p){
+    const f=Number(p.flange),a=p.leg-f;
+    return [[0,f,f],[0,-a,f],[0,-a,0],[0,0,0],[0,0,-a],[0,f,-a],[0,f,f]];
+  }
+  const defaultParams=Object.freeze({flange:'20',screw:'M8',leg:100,thickness:FRAME_THICKNESS});
+  function resolveSets(ports,overrides,material,defaultFlange=defaultParams.flange){
+    const byPort=new Map((overrides||[]).map(set=>[set.port,set.params]));
+    return ports.flatMap((port,index)=>port.shape==='rect'?[{port:index,params:{
+      ...defaultParams,flange:defaultFlange,material,...byPort.get(index),thickness:FRAME_THICKNESS
+    }}]:[]);
+  }
+  function decorate(baseGeometry,cornerSets){
+    if(!baseGeometry||typeof baseGeometry!=='object'||!Array.isArray(baseGeometry.faces)||!Array.isArray(baseGeometry.lines)||!Array.isArray(baseGeometry.ports))
+      throw Error('Die Basisgeometrie für die Eckwinkel fehlt oder ist ungültig.');
+    if(cornerSets===undefined)cornerSets=[];
+    if(!Array.isArray(cornerSets))throw Error('Die Eckwinkelsätze müssen als Liste vorliegen.');
+    const faces=baseGeometry.faces.slice(),lines=baseGeometry.lines.slice(),used=new Set();
+    for(const set of cornerSets){
+      if(!set||typeof set!=='object'||Array.isArray(set)||!Number.isInteger(set.port)||set.port<0||set.port>=baseGeometry.ports.length)
+        throw Error('Ein Eckwinkelsatz verweist auf einen ungültigen Anschluss.');
+      if(used.has(set.port))throw Error('Anschluss '+(set.port+1)+' hat mehr als einen Eckwinkelsatz.');
+      used.add(set.port);
+      const error=validate('corner',set.params);if(error)throw Error('Anschluss '+(set.port+1)+': '+error);
+      const port=baseGeometry.ports[set.port],label='Anschluss '+(set.port+1),basis=portFrame(port,label),p=set.params;
+      // All four placements use proper rotations about the outward normal.
+      // The order is top-right, top-left, bottom-left, bottom-right in this frame.
+      const placements=[
+        {sy:1,sz:1,y:basis.y,z:basis.up},
+        {sy:-1,sz:1,y:basis.up,z:scale(basis.y,-1)},
+        {sy:-1,sz:-1,y:scale(basis.y,-1),z:scale(basis.up,-1)},
+        {sy:1,sz:-1,y:scale(basis.up,-1),z:basis.y}
+      ];
+      const frame=connectionFrame(port,p),framePoints=new Map();
+      function transformFrame(v){
+        if(framePoints.has(v))return framePoints.get(v);
+        const result=basis.origin.map((value,i)=>value+v[0]*basis.n[i]+v[1]*basis.y[i]+v[2]*basis.up[i]);
+        if(!result.every(Number.isFinite))throw Error(label+': Die Rahmenlage ergibt ungültige Koordinaten.');
+        framePoints.set(v,result);return result;
+      }
+      for(const polygon of frame.faces)faces.push(polygon.map(transformFrame));
+      for(const line of frame.lines)lines.push(line.map(transformFrame));
+      const outline=cornerOutline({...p,leg:Number(p.flange)+Math.min(p.leg-Number(p.flange),Math.min(port.b,port.h)*0.49)});
+      for(const placement of placements){
+        const origin=basis.origin.map((v,i)=>v+placement.sy*port.b/2*basis.y[i]+placement.sz*port.h/2*basis.up[i]);
+        const transformed=new Map();
+        function transform(v){
+          if(transformed.has(v))return transformed.get(v);
+          const result=origin.map((value,i)=>value+v[0]*basis.n[i]+v[1]*placement.y[i]+v[2]*placement.z[i]);
+          if(!result.every(Number.isFinite))throw Error(label+': Die Eckwinkellage ergibt ungültige Koordinaten.');
+          transformed.set(v,result);return result;
+        }
+        // The corner inserts are part of the frame solids above. Their L-shape
+        // and through-hole are drawn once, without a second overlapping plate.
+        lines.push(outline.map(transform));
+      }
+    }
+    // Ports retain their original definitions and identity. Only new arrays of
+    // drawing primitives are assembled; neither base nor set data are modified.
+    return {faces,lines,ports:baseGeometry.ports};
+  }
+  // Four six-sided rails, then the hole wall and three faces per side of each corner block.
+  const connectionFrameFaceCount=4*6+4*(SEGMENTS+4*3);
+  return Object.freeze({validate,mesh,ports,hole,decorate,connectionFrame,connectionFrameFaceCount,resolveSets,FRAME_THICKNESS});
+});
+</script>
+<script id="bend-geometry-engine">
+/* Centreline and profile frames shared by the duct bend mesh and its ports. */
+(function(root,factory){
+  const api=factory();
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  if(root)root.VentBendGeometry=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(){
+  'use strict';
+  const turnVectors=new Map([
+    ['links',[1,0]],['rechts',[-1,0]],['oben',[0,1]],['unten',[0,-1]]
+  ]);
+  const directions=Object.freeze([...turnVectors.keys()]);
+  const direction=p=>p.bendDirection===undefined?'links':p.bendDirection;
+  const positive=value=>Number.isFinite(value)&&value>0;
+
+  function validate(p,profile){
+    if(!p||!turnVectors.has(direction(p)))return 'Ungültige Bogenrichtung.';
+    if(!positive(p.angle)||p.angle>180)return 'Der Bogenwinkel muss größer als 0° und höchstens 180° sein.';
+    if(!positive(p.r))return 'Der Mittellinienradius muss positiv sein.';
+    if(profile===undefined)return '';
+    if(!profile||!(profile.shape==='round'&&positive(profile.d)||profile.shape==='rect'&&positive(profile.b)&&positive(profile.h)))return 'Ungültiger Bogenquerschnitt.';
+    const vertical=turnVectors.get(direction(p))[1]!==0;
+    const diameterOrSide=profile.shape==='round'?profile.d:vertical?profile.h:profile.b;
+    if(p.r<=diameterOrSide/2){
+      const dimension=profile.shape==='round'?'als der halbe Durchmesser':vertical?'als die halbe Höhe':'als die halbe Breite';
+      return 'Der Mittellinienradius muss größer '+dimension+' sein.';
+    }
+    return '';
+  }
+
+  function frameAt(radius,degrees,[y,z]){
+    if(degrees===0)return {c:[0,0,0],t:[1,0,0],up:[0,0,1]};
+    const radians=degrees*Math.PI/180;
+    const sin=degrees===90?1:degrees===180?0:Math.sin(radians);
+    const cos=degrees===90?0:degrees===180?-1:Math.cos(radians);
+    const shift=degrees===90?radius:degrees===180?2*radius:radius*(2*Math.sin(radians/2)**2);
+    // The local height axis follows the bend. Its meaning stays defined at a vertical outlet.
+    return {
+      c:[radius*sin,y?shift*y:0,z?shift*z:0],
+      t:[cos,y&&sin?sin*y:0,z&&sin?sin*z:0],
+      up:z?[sin?-sin*z:0,0,cos]:[0,0,1]
+    };
+  }
+
+  function endFrame(p){
+    const error=validate(p);if(error)throw Error(error);
+    return frameAt(p.r,p.angle,turnVectors.get(direction(p)));
+  }
+
+  function stations(p,profile,maxStep=7.5){
+    const error=validate(p,profile);if(error)throw Error(error);
+    const turn=turnVectors.get(direction(p)),segments=Math.max(8,Math.ceil(p.angle/maxStep));
+    return Array.from({length:segments+1},(_,i)=>({...frameAt(p.r,p.angle*(i/segments),turn),s:profile}));
+  }
+
+  function centerline(p){return stations(p).map(station=>station.c);}
+
+  return Object.freeze({directions,validate,endFrame,stations,centerline});
+});
+</script>
+<script id="weather-grille-geometry-engine">
+/* Luftlot 3D: Wetterschutzgitter mit offenem Anschluss und geneigten Lamellen.
+ * Der rückseitige Anschluss liegt bei X=0, die Front bei X=Einbautiefe.
+ */
+(function(root,factory){
+  const api=factory();
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  if(root)root.VentWeatherGrilleGeometry=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(){
+  'use strict';
+  const kinds=Object.freeze(['weatherRoundSupply','weatherRoundExtract','weatherRectSupply','weatherRectExtract']);
+  const DEFAULT_DEPTH=55,DEFAULT_SLATS=5,FRONT_MARGIN=18;
+  const CIRCLE_SEGMENTS=48,ANGLE_STEP=2*Math.PI/CIRCLE_SEGMENTS;
+  const isRound=kind=>kind==='weatherRoundSupply'||kind==='weatherRoundExtract';
+  const depthOf=p=>p.l??DEFAULT_DEPTH;
+  const slatCount=p=>p.slats??DEFAULT_SLATS;
+  const clearSize=(kind,p)=>isRound(kind)?[p.dn/2,p.dn/2]:[p.b/2,p.h/2];
+
+  function validate(kind,p){
+    if(!kinds.includes(kind))return 'Unbekannter Wetterschutzgitter-Typ.';
+    if(!p||typeof p!=='object'||Array.isArray(p))return 'Die Maße des Wetterschutzgitters fehlen.';
+    const dimensions=isRound(kind)?[p.dn,depthOf(p)]:[p.b,p.h,depthOf(p)];
+    if(!dimensions.every(n=>Number.isFinite(n)&&n>=1&&n<=1e9))
+      return 'Anschlussmaße und Einbautiefe des Wetterschutzgitters müssen zwischen 1 und 1.000.000.000 mm liegen.';
+    const count=slatCount(p);
+    if(!Number.isInteger(count)||count<2||count>16)return 'Die Lamellenanzahl muss eine ganze Zahl zwischen 2 und 16 sein.';
+    return '';
+  }
+
+  function ports(kind,p){
+    const error=validate(kind,p);if(error)throw Error(error);
+    const port={name:'Rückseitiger Kanalanschluss',p:[0,0,0],n:[-1,0,0],up:[0,0,1]};
+    return [isRound(kind)?{...port,shape:'round',d:p.dn}:{...port,shape:'rect',b:p.b,h:p.h}];
+  }
+
+  function bounds(kind,p){
+    const error=validate(kind,p);if(error)throw Error(error);
+    const [y,z]=clearSize(kind,p);
+    return {min:[0,-y-FRONT_MARGIN,-z-FRONT_MARGIN],max:[depthOf(p),y+FRONT_MARGIN,z+FRONT_MARGIN]};
+  }
+
+  function mesh(kind,p){
+    const connections=ports(kind,p),round=isRound(kind);
+    const [halfWidth,halfHeight]=clearSize(kind,p),depth=depthOf(p),count=slatCount(p);
+    const faces=[],lines=[];
+    const shell=Math.min(2,halfWidth*.08,halfHeight*.08);
+    const flangeBackX=depth-Math.min(2,depth*.2);
+
+    function ring(x,margin){
+      const y=halfWidth+margin,z=halfHeight+margin;
+      if(!round)return [[x,-y,-z],[x,y,-z],[x,y,z],[x,-y,z]];
+      return Array.from({length:CIRCLE_SEGMENTS},(_,i)=>[x,y*Math.cos(i*ANGLE_STEP),z*Math.sin(i*ANGLE_STEP)]);
+    }
+    function quad(a,b,c,d){faces.push([a,b,c],[a,c,d]);}
+    function bridge(first,last){
+      for(let i=0;i<first.length;i++){
+        const next=(i+1)%first.length;
+        quad(first[i],first[next],last[next],last[i]);
+      }
+    }
+    function outline(points){lines.push([...points,points[0]]);}
+
+    const rearOpening=ring(0,0),rearShell=ring(0,shell),shellEnd=ring(flangeBackX,shell);
+    const flangeBack=ring(flangeBackX,FRONT_MARGIN),flangeFront=ring(depth,FRONT_MARGIN),frontOpening=ring(depth,0);
+    bridge(rearOpening,rearShell);
+    bridge(rearShell,shellEnd);
+    bridge(shellEnd,flangeBack);
+    bridge(flangeBack,flangeFront);
+    bridge(flangeFront,frontOpening);
+    bridge(frontOpening,rearOpening);
+    [rearOpening,rearShell,flangeBack,flangeFront,frontOpening].forEach(outline);
+
+    // Interpolate the chord on the same polygon used for the round housing.
+    function halfChord(z){
+      const height=Math.abs(z)/halfHeight;
+      const start=Math.floor(Math.asin(height)/ANGLE_STEP)*ANGLE_STEP,end=start+ANGLE_STEP;
+      const t=(height-Math.sin(start))/(Math.sin(end)-Math.sin(start));
+      return halfWidth*(Math.cos(start)+t*(Math.cos(end)-Math.cos(start)));
+    }
+    function slatSection(x,center,thickness){
+      const bottom=center-thickness/2,top=center+thickness/2;
+      // Seat the ends inside the casing so their faces do not coincide with its inside surface.
+      const seating=shell/2;
+      const lowerWidth=(round?halfChord(bottom):halfWidth)+seating;
+      const upperWidth=(round?halfChord(top):halfWidth)+seating;
+      return [[x,-lowerWidth,bottom],[x,lowerWidth,bottom],[x,upperWidth,top],[x,-upperWidth,top]];
+    }
+    const slatBackX=depth*.25,slatFrontX=depth*.94;
+    const pitch=2*halfHeight/count;
+    const fall=Math.min(pitch*.64,(slatFrontX-slatBackX)*.75);
+    const thickness=Math.min(2,pitch*.13,depth*.12);
+    const segments=round?4:1;
+    for(let i=0;i<count;i++){
+      const rearCenter=-halfHeight+(i+.5)*pitch+fall/2;
+      let section=slatSection(slatBackX,rearCenter,thickness);
+      quad(section[3],section[2],section[1],section[0]);
+      for(let j=1;j<=segments;j++){
+        const step=j/segments;
+        const next=slatSection(slatBackX+(slatFrontX-slatBackX)*step,rearCenter-fall*step,thickness);
+        bridge(section,next);
+        section=next;
+      }
+      quad(...section);
+      outline(section);
+    }
+    return {faces,lines,ports:connections};
+  }
+
+  return Object.freeze({kinds,isRound,validate,ports,mesh,bounds});
+});
+</script>
+<script id="air-handling-geometry-engine">
+/* Parametric air handling unit with measuring faces and schematic internals. */
+(function(root,factory){
+  const api=factory();
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  if(root)root.VentAhuGeometry=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(){
+  'use strict';
+  const PORT_ROLES=Object.freeze([
+    {key:'outdoor',name:'Außenluft'}, {key:'exhaust',name:'Fortluft'},
+    {key:'supply',name:'Zuluft'}, {key:'extract',name:'Abluft'}
+  ].map(Object.freeze));
+  const SIDES=Object.freeze([
+    {key:'xMin',name:'Stirnseite X−',axis:0,sign:-1},
+    {key:'xMax',name:'Stirnseite X+',axis:0,sign:1},
+    {key:'yMin',name:'Längsseite Y−',axis:1,sign:-1},
+    {key:'yMax',name:'Längsseite Y+',axis:1,sign:1},
+    {key:'zMin',name:'Unterseite Z−',axis:2,sign:-1},
+    {key:'zMax',name:'Oberseite Z+',axis:2,sign:1}
+  ].map(Object.freeze));
+  const COLORS=Object.freeze({
+    wall:'#637c91',liner:'#384f62',collar:'#93a9b5',rack:'#4e6579',
+    exchanger:'#82b7bf',exchangerAlternate:'#aecbd6',exchangerFrame:'#406f7e'
+  });
+  const SEGMENTS=32,COLLAR=72,MAX=1e9;
+  const add=(a,b)=>a.map((value,i)=>value+b[i]);
+  const sub=(a,b)=>a.map((value,i)=>value-b[i]);
+  const mul=(a,factor)=>a.map(value=>value*factor);
+  const dot=(a,b)=>a.reduce((sum,value,i)=>sum+value*b[i],0);
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const positive=(value,min)=>Number.isFinite(value)&&value>=min&&value<=MAX;
+
+  function defaults(){
+    const p={l:2400,b:1400,h:1400,cover:'cutaway'};
+    for(let i=0;i<PORT_ROLES.length;i++){
+      const {key}=PORT_ROLES[i];
+      Object.assign(p,{[key+'Side']:i<2?'xMin':'xMax',[key+'Shape']:'rect',
+        [key+'U']:0,[key+'V']:i%2===0?330:-330,[key+'B']:480,[key+'H']:330,[key+'Dn']:400});
+    }
+    return p;
+  }
+
+  const isSplit=p=>!!p&&typeof p==='object'&&('leftLength' in p||'rightLength' in p);
+  function housingLengths(p){
+    const split=isSplit(p),left=split?p.leftLength:p.l,right=split?p.rightLength:p.l;
+    return {left,right,overlap:Math.min(left,right),total:Math.max(left,right)};
+  }
+
+  function sideFrame(p,side,length){
+    const lengths=[length,p.b,p.h];
+    const n=[0,0,0];n[side.axis]=side.sign;
+    const up=side.axis===2?[0,1,0]:[0,0,1],across=cross(up,n);
+    const center=[length/2,0,0];
+    center[side.axis]+=side.sign*lengths[side.axis]/2;
+    return {
+      n,up,across,center,
+      width:lengths[across.findIndex(value=>value!==0)],
+      height:lengths[up.findIndex(value=>value!==0)]
+    };
+  }
+
+  const corners=([uMin,uMax,vMin,vMax])=>[[uMin,vMin],[uMax,vMin],[uMax,vMax],[uMin,vMax]];
+  const rect=frame=>[-frame.width/2,frame.width/2,-frame.height/2,frame.height/2];
+  function panel(side,frame,regions=[rect(frame)],outline=corners(regions[0]),clearAreas=regions){
+    return {side,frame,regions,outline,clearAreas};
+  }
+
+  function housingPanels(p,{left,right,overlap,total},split){
+    const stepped=split&&left!==right;
+    const panels=SIDES.flatMap(side=>{
+      if(side.key==='xMax'&&stepped){
+        return [[left,[0,p.b/2]],[right,[-p.b/2,0]]].map(([length,[uMin,uMax]])=>
+          panel(side,sideFrame(p,side,length),[[uMin,uMax,-p.h/2,p.h/2]]));
+      }
+      if(side.axis===2&&stepped){
+        const start=-side.sign*total/2,leftEnd=side.sign*(left-total/2),rightEnd=side.sign*(right-total/2);
+        const span=(end,vMin,vMax)=>[Math.min(start,end),Math.max(start,end),vMin,vMax];
+        const regions=[span(leftEnd,0,p.b/2),span(rightEnd,-p.b/2,0)];
+        const outline=[[start,-p.b/2],[rightEnd,-p.b/2],[rightEnd,0],[leftEnd,0],[leftEnd,p.b/2],[start,p.b/2]];
+        if(side.sign<0)outline.reverse();
+        return [panel(side,sideFrame(p,side,total),regions,outline,
+          [...regions,span(side.sign*(overlap-total/2),-p.b/2,p.b/2)])];
+      }
+      const length=side.axis===1?(side.sign>0?left:right):total;
+      return [panel(side,sideFrame(p,side,length))];
+    });
+    if(stepped){
+      // The short half exposes the side of the long half beyond their common span.
+      const outward=SIDES.find(side=>side.axis===1&&side.sign===(left>right?-1:1));
+      const frame=sideFrame(p,outward,total-overlap);
+      frame.center[0]+=overlap;frame.center[1]=0;
+      panels.push(panel(null,frame));
+    }
+    return panels;
+  }
+
+  function aperture(p,{key,name}){
+    const side=SIDES.find(side=>side.key===p[key+'Side']);
+    const shape=p[key+'Shape'],u=p[key+'U'],v=p[key+'V'];
+    const d=p[key+'Dn'],b=p[key+'B'],h=p[key+'H'];
+    const profile=shape==='round'?{shape,d}:{shape,b,h};
+    return {name,side,profile,u,v,half:p[key+'Half'],
+      dw:(shape==='round'?d:b)/2,dh:(shape==='round'?d:h)/2,
+      pad:shape==='round'?12:44
+    };
+  }
+
+  function fitsArea(opening,[uMin,uMax,vMin,vMax]){
+    const {u,v,dw,dh,pad}=opening;
+    return u-dw-pad>=uMin&&u+dw+pad<=uMax&&v-dh-pad>=vMin&&v+dh+pad<=vMax;
+  }
+
+  function halfArea(p,lengths,side,frame,half){
+    const centerY=(half==='left'?1:-1)*p.b/4;
+    if(side.axis===0){
+      const u=centerY*frame.across[1];
+      return [u-p.b/4,u+p.b/4,-p.h/2,p.h/2];
+    }
+    const length=lengths[half],u=(length/2-frame.center[0])*frame.across[0];
+    return [u-length/2,u+length/2,centerY-p.b/4,centerY+p.b/4];
+  }
+
+  function placeOpening(p,lengths,panels,opening,anchored){
+    const {side,u,v,half}=opening;
+    for(const panel of panels){
+      if(panel.side!==side)continue;
+      let positioned=opening;
+      if(anchored&&side.axis!==1){
+        const area=halfArea(p,lengths,side,panel.frame,half);
+        const [uMin,uMax,vMin,vMax]=area;
+        positioned={...opening,u:u+(uMin+uMax)/2,v:v+(vMin+vMax)/2};
+        if(!fitsArea(positioned,area))continue;
+      }
+      if(panel.clearAreas.some(area=>fitsArea(positioned,area)))return {...positioned,panel};
+    }
+    return null;
+  }
+
+  function device(p){
+    if(!p||typeof p!=='object'||Array.isArray(p))throw Error('Die Maße des Lüftungsgeräts fehlen.');
+    const split=isSplit(p),lengths=housingLengths(p);
+    if(split&&(!positive(lengths.left,320)||!positive(lengths.right,320)))throw Error('Beide Gerätelängen müssen mindestens 320 mm und höchstens 1.000.000.000 mm betragen.');
+    if(!positive(lengths.total,320)||!positive(p.b,200)||!positive(p.h,200))throw Error('Gehäusemaße müssen endlich sein. Mindestmaße L × B × H sind 320 × 200 × 200 mm.');
+    if(!['cutaway','closed'].includes(p.cover))throw Error('Ungültige Gehäuseansicht.');
+    const panels=housingPanels(p,lengths,split);
+    const openings=PORT_ROLES.map(role=>{
+      const opening=aperture(p,role);
+      const {name,side,profile,dw,dh,u,v,half}=opening;
+      if(!side||!['rect','round'].includes(profile.shape))throw Error(name+': Bitte eine gültige Gehäuseseite und Form auswählen.');
+      if(![dw,dh].every(value=>positive(value,10)))throw Error(name+': Anschlussmaße müssen mindestens 20 mm betragen.');
+      if(!Number.isFinite(u)||!Number.isFinite(v))throw Error(name+': Die Anschlussposition muss zwei gültige Millimeterwerte haben.');
+      const anchored=split&&half!==undefined&&half!=='absolute';
+      if(anchored&&half!=='left'&&half!=='right')throw Error(name+': Bitte eine gültige Gehäusehälfte auswählen.');
+      const positioned=placeOpening(p,lengths,panels,opening,anchored);
+      if(!positioned)throw Error(name+': Der Anschluss passt an dieser Position nicht auf die gewählte Gehäuseseite.');
+      return positioned;
+    });
+    for(let i=0;i<openings.length;i++)for(let j=i+1;j<openings.length;j++){
+      const a=openings[i],b=openings[j],gap=a.pad+b.pad;
+      if(a.panel===b.panel&&Math.abs(a.u-b.u)<a.dw+b.dw+gap&&Math.abs(a.v-b.v)<a.dh+b.dh+gap)
+        throw Error(a.name+' und '+b.name+': Die Anschlussflächen liegen zu dicht beieinander.');
+    }
+    return {panels,openings,lengths,split};
+  }
+
+  function validate(p){
+    try{device(p);return '';}
+    catch(error){return error.message;}
+  }
+
+  function facePoint(frame,u,v,depth=0){
+    return add(frame.center,add(mul(frame.across,u),add(mul(frame.up,v),mul(frame.n,depth))));
+  }
+
+  function connection(opening){
+    const {panel:{frame},name,u,v,profile}=opening;
+    return {name,system:name,p:facePoint(frame,u,v,COLLAR),n:frame.n,up:frame.up,...profile};
+  }
+
+  function ports(p){return device(p).openings.map(connection);}
+
+  const PASSAGES=[[0,2],[3,1]];
+
+  function exchangerLayout(p,length,connections){
+    const diagonal=Math.SQRT1_2;
+    // At 45 degrees the square's diagonal must fit within both housing axes.
+    const side=Math.min(length*.78,p.b*.82)*diagonal;
+    const directions=[[diagonal,diagonal,0],[-diagonal,diagonal,0]];
+    const travel=PASSAGES.map(([inlet,outlet])=>sub(connections[outlet].p,connections[inlet].p));
+    const epsilon=Math.max(length,p.b)*1e-10;
+    // Both paths must use opposite faces and different axes. Maximizing their
+    // projections minimizes the squared distance from the collars to those faces.
+    const score=axes=>axes.reduce((sum,axis,i)=>sum+Math.abs(dot(travel[i],axis)),0);
+    const swapped=directions.slice().reverse();
+    const assignment=score(swapped)>score(directions)+epsilon?swapped:directions;
+    const axes=assignment.map((axis,i)=>dot(travel[i],axis)<-epsilon?mul(axis,-1):axis);
+    return {angle:Math.atan2(axes[0][1],axes[0][0]),side,height:p.h*.80,axes};
+  }
+
+  function routePlan(p,fromIndex,toIndex){
+    const passage=PASSAGES.findIndex(([first,last])=>
+      fromIndex===first&&toIndex===last||fromIndex===last&&toIndex===first);
+    if(passage<0)return null;
+    const {openings,lengths}=device(p),connections=openings.map(connection);
+    const {overlap}=lengths;
+    const {side,height,axes}=exchangerLayout(p,overlap,connections);
+    const axis=axes[passage],pitch=height/15,center=[overlap/2,0,(passage?-2.5:2.5)*pitch];
+    const span=mul(axis,side*.5),passages=[add(center,mul(span,-1)),center,add(center,span)];
+    const pair=PASSAGES[passage];
+    const ends=pair.map(index=>{
+      const opening=openings[index],port=connections[index];
+      return {opening,port,mount:add(port.p,mul(port.n,-COLLAR))};
+    });
+    return {lengths,side,height,axis,pitch,passages,ends,reverse:fromIndex!==pair[0]};
+  }
+
+  function route(p,fromIndex,toIndex){
+    const plan=routePlan(p,fromIndex,toIndex);
+    if(!plan)return [];
+    const {lengths:{overlap},passages,ends,reverse}=plan;
+    const inset=Math.min(overlap,p.b,p.h)*.09;
+    const end=({port,mount})=>{
+      const inward=add(mount,mul(port.n,-inset)),center=passages[1];
+      const entry=inward[0]>overlap?[overlap-inset,inward[1],inward[2]]:add(mul(inward,.76),mul(center,.24));
+      return [port.p,mount,entry];
+    };
+    const forward=[...end(ends[0]),...passages,...end(ends[1]).reverse()];
+    return reverse?forward.reverse():forward;
+  }
+
+  function sectionExtent(section,axis){
+    return Math.abs(dot(section.lateral,axis))+Math.abs(dot(section.vertical,axis));
+  }
+
+  function axisRange(box,axis,sign,value){
+    const min=[...box.min],max=[...box.max];
+    if(sign>0)min[axis]=Math.max(min[axis],value);
+    else max[axis]=Math.min(max[axis],value);
+    return {min,max};
+  }
+
+  function fitToBox(section,box){
+    const scale=section.point.reduce((usable,value,i)=>{
+      const room=Math.min(value-box.min[i],box.max[i]-value);
+      const stretch=Math.abs(section.lateral[i])+Math.abs(section.vertical[i]);
+      return stretch?Math.min(usable,Math.max(0,room)*.96/stretch):usable;
+    },1);
+    return {...section,lateral:mul(section.lateral,scale),vertical:mul(section.vertical,scale)};
+  }
+
+  function fitsBox(section,box){
+    return section.point.every((value,i)=>{
+      const extent=Math.abs(section.lateral[i])+Math.abs(section.vertical[i]);
+      return value-extent>=box.min[i]&&value+extent<=box.max[i];
+    });
+  }
+
+  function travelRoom(section,direction,box,outside){
+    let room=Infinity;
+    for(let i=0;i<3;i++){
+      const rate=direction[i];
+      if(Math.abs(rate)<1e-10)continue;
+      const extent=Math.abs(section.lateral[i])+Math.abs(section.vertical[i]);
+      const clearance=rate>0?box.max[i]-section.point[i]:section.point[i]-box.min[i];
+      room=Math.min(room,(clearance-extent)/Math.abs(rate));
+    }
+    if(outside){
+      const {face,normal,minimum=0}=outside,rate=dot(direction,normal);
+      if(rate< -1e-10){
+        const clearance=dot(sub(section.point,face),normal)-Math.max(minimum,sectionExtent(section,normal));
+        room=Math.min(room,clearance/-rate);
+      }
+    }
+    return Math.max(0,room);
+  }
+
+  function normalized(vector){
+    const length=Math.hypot(...vector);
+    return length>1e-8?mul(vector,1/length):[0,0,0];
+  }
+
+  function roundedSections(knots,cells,enter,exit,outside){
+    const sections=[knots[0]];
+    const tangents=knots.map((knot,i)=>{
+      if(i===0)return enter;
+      if(i===knots.length-1)return exit;
+      const before=normalized(sub(knot.point,knots[i-1].point));
+      const after=normalized(sub(knots[i+1].point,knot.point));
+      return normalized(add(before,after));
+    });
+    for(let i=1;i<knots.length;i++){
+      const start=knots[i-1],end=knots[i],cell=cells[i-1];
+      const chord=Math.hypot(...sub(end.point,start.point));
+      if(chord>1e-8){
+        const barrier=i===knots.length-1?outside:null;
+        const back=mul(tangents[i],-1),reach=chord*.35;
+        // A Bézier lies in the convex hull of its controls. Bound the full
+        // control sections, including lane offsets, to keep the curve inside.
+        const first=add(start.point,mul(tangents[i-1],Math.min(reach,travelRoom(start,tangents[i-1],cell,barrier)*.82)));
+        const last=add(end.point,mul(back,Math.min(reach,travelRoom(end,back,cell,barrier)*.82)));
+        const steps=24;
+        for(let step=1;step<steps;step++){
+          // Closer samples at the ends represent the tangent accurately even
+          // when a long transition turns into a short straight sleeve.
+          const t=(1-Math.cos(Math.PI*step/steps))/2,s=1-t;
+          const a=s**3,b=3*s**2*t,c=3*s*t**2,d=t**3;
+          const point=add(add(mul(start.point,a),mul(first,b)),add(mul(last,c),mul(end.point,d)));
+          const lateral=add(mul(start.lateral,a+b),mul(end.lateral,c+d));
+          // Each control uses the frame of its nearest end. Offset
+          // derivatives vanish there, so all lanes share the physical tangent.
+          const vertical=mul(start.vertical,a+b);
+          sections.push(end.grid?{point,lateral,vertical,gapVertical:mul(end.vertical,c+d)}:
+            {point,lateral,vertical:add(vertical,mul(end.vertical,c+d))});
+        }
+      }
+      sections.push(end);
+    }
+    return sections;
+  }
+
+  function routeSections(p,fromIndex,toIndex){
+    const plan=routePlan(p,fromIndex,toIndex);
+    if(!plan)return [];
+    const {lengths:{left,right,overlap,total},side,height,axis,pitch,passages,ends,reverse}=plan;
+    const up=[0,0,1],axialWidth=[1,0,0],across=cross(up,axis);
+    const lateral=mul(across,side*.48),vertical=mul(up,2*pitch);
+    // Alternate gap centres at ±2.5 pitches. Off-axis rows use one same-
+    // direction gap two pitches above or below the centre gap, never a plate.
+    const grid=point=>({point,lateral,vertical,grid:true});
+    const coreReach=side*Math.SQRT1_2;
+    const trunk={min:[0,-p.b/2,-p.h/2],max:[overlap,p.b/2,p.h/2]};
+    const leg={min:[0,left>right?0:-p.b/2,-p.h/2],max:[total,left>right?p.b/2:0,p.h/2]};
+
+    function normalRun(face,outward){
+      return Math.min(...outward.slice(0,2).map((value,i)=>{
+        const room=value>0?trunk.max[i]-face[i]:face[i]-trunk.min[i];
+        return (room-Math.abs(lateral[i]))/Math.abs(value);
+      }));
+    }
+
+    function approach({opening,port,mount},face,sign){
+      const frame=opening.panel.frame;
+      const outward=mul(axis,sign);
+      const gateGap=normalRun(face,outward)*.84;
+      const gate=grid(add(face,mul(outward,gateGap)));
+      const orientation=dot(frame.across,across)<0?-1:1;
+      const collarLateral=mul(frame.across,orientation*opening.dw);
+      const collarVertical=mul(frame.up,opening.dh);
+      const collar=point=>({point,lateral:collarLateral,vertical:collarVertical});
+      const base=collar(mount),enter=mul(port.n,-1),exit=mul(outward,-1);
+      const preferredDepth=Math.min(opening.dw,opening.dh);
+      const run=room=>({...collar(add(mount,mul(enter,Math.min(preferredDepth,room*.48)))),portRun:true});
+      const extendsPastTrunk=total>overlap&&mount[0]+sectionExtent(base,axialWidth)>overlap;
+      const portCell=extendsPastTrunk?leg:trunk;
+      const outside={face,normal:outward};
+      const clearanceAtCollar=dot(sub(mount,face),outward);
+      const visibleFromFace=clearanceAtCollar>Math.max(sectionExtent(base,outward),gateGap);
+      if(visibleFromFace&&fitsBox(base,portCell)&&fitsBox(gate,portCell)){
+        const depth=travelRoom(base,enter,portCell,{...outside,minimum:gateGap});
+        if(depth>1e-8){
+          return [collar(port.p),base,...roundedSections([run(depth),gate],[portCell],enter,exit,outside)];
+        }
+      }
+
+      // When the opening faces the wrong side of the core, use the plenum
+      // above or below it. Each leg stays in a convex casing cell and then
+      // outside the required face until all lanes are aligned with their gap.
+      const capSign=port.n[2]||Math.sign(face[2]),capZ=capSign*(p.h+height)/4;
+      const cap=axisRange(portCell,2,capSign,capSign*height/2);
+      const normalAxis=port.n.findIndex(value=>value!==0),normalSign=port.n[normalAxis];
+      const plane=normalAxis===0?overlap/2+normalSign*coreReach:normalSign*(normalAxis===1?coreReach:height/2);
+      const nearSide=axisRange(portCell,normalAxis,normalSign,plane);
+      const nearCap=axisRange(cap,normalAxis,normalSign,plane);
+      const inside=run(travelRoom(base,enter,nearSide));
+      const rise=[inside.point[0],inside.point[1],capZ];
+      const plenumSection=point=>({point,lateral:mul(lateral,.66),vertical});
+      const knots=[inside,fitToBox(plenumSection(rise),nearCap)],cells=[nearSide];
+      const trunkCap=axisRange(trunk,2,capSign,capSign*height/2);
+      if(extendsPastTrunk){
+        const depth=Math.min(overlap,p.b,p.h)*.035;
+        const step=[Math.min(rise[0],overlap-depth),rise[1],capZ];
+        const stepCap=axisRange(trunkCap,1,left>right?1:-1,0);
+        knots.push(fitToBox(plenumSection(step),stepCap));
+        cells.push(cap);
+      }
+      const aboveGate={point:[gate.point[0],gate.point[1],capZ],lateral,vertical:mul(outward,gateGap*.75)};
+      knots.push(fitToBox(aboveGate,trunkCap),gate);
+      cells.push(trunkCap,trunk);
+      return [collar(port.p),base,...roundedSections(knots,cells,enter,exit,outside)];
+    }
+
+    const core=passages.map((point,i)=>i===1?grid(point):{...grid(point),face:true});
+    const forward=[...approach(ends[0],passages[0],-1),...core,
+      ...approach(ends[1],passages[2],1).reverse()];
+    return reverse?forward.reverse():forward;
+  }
+
+  function mesh(p){
+    const {panels,openings,lengths:{overlap},split}=device(p),connections=openings.map(connection);
+    const faces=[],faceColors=[],lines=[],components={};
+    const {b,h}=p,lining=Math.min(9,overlap*.012,b*.016,h*.016);
+    const frameSize=Math.min(24,overlap*.024,b*.040,h*.040);
+    const panelColor=COLORS.wall,edgeColor=COLORS.rack;
+
+    function face(vertices,color){
+      const polygon=vertices.filter((point,i)=>point.some((value,axis)=>value!==vertices.at(i-1)[axis]));
+      if(polygon.length<3)return;
+      faces.push(polygon);faceColors.push(color);
+    }
+    function bridge(a,b,color,flip=false){
+      for(let i=0;i<a.length;i++){
+        const j=(i+1)%a.length;
+        const quad=[a[i],a[j],b[j],b[i]];
+        face(flip?quad.reverse():quad,color);
+      }
+    }
+    function outline(points){lines.push([...points,points[0]]);}
+    function component(name,build){
+      const start=faces.length;
+      build();
+      components[name]={start,count:faces.length-start};
+    }
+    function box(center,size,color,rotation=0){
+      const [x,y,z]=size.map(value=>value/2);
+      const cos=Math.cos(rotation),sin=Math.sin(rotation);
+      const corners=[
+        [-x,-y,-z],[x,-y,-z],[x,y,-z],[-x,y,-z],
+        [-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z]
+      ].map(([dx,dy,dz])=>add(center,[dx*cos-dy*sin,dx*sin+dy*cos,dz]));
+      for(const sides of [[3,2,1,0],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]]){
+        face(sides.map(i=>corners[i]),color);
+      }
+      return corners;
+    }
+    function rectangularRing(frame,u,v,w,h,depth){
+      return [[-w,-h],[w,-h],[w,h],[-w,h]].map(([x,y])=>facePoint(frame,u+x,v+y,depth));
+    }
+    function openingRing(frame,opening,depth,margin=0,square=false){
+      const {u,v,dw,dh,profile}=opening;
+      if(profile.shape==='rect')return rectangularRing(frame,u,v,dw+margin,dh+margin,depth);
+      return Array.from({length:SEGMENTS},(_,i)=>{
+        const theta=i*2*Math.PI/SEGMENTS,cos=Math.cos(theta),sin=Math.sin(theta);
+        const scale=square?1/Math.max(Math.abs(cos),Math.abs(sin)):1;
+        return facePoint(frame,u+(dw+margin)*cos*scale,v+(dh+margin)*sin*scale,depth);
+      });
+    }
+    function seam(frame,alongU,begin,end,holes){
+      const cuts=holes.filter(hole=>alongU?Math.abs(hole.v)<=hole.dh:Math.abs(hole.u)<=hole.dw)
+        .map(hole=>alongU?[hole.u-hole.dw,hole.u+hole.dw]:[hole.v-hole.dh,hole.v+hole.dh])
+        .sort((a,b)=>a[0]-b[0]);
+      const at=value=>alongU?facePoint(frame,value,0):facePoint(frame,0,value);
+      let cursor=begin;
+      for(const [low,high] of cuts){
+        if(low>cursor)lines.push([at(cursor),at(Math.min(low,end))]);
+        cursor=Math.max(cursor,high);
+        if(cursor>=end)return;
+      }
+      if(cursor<end)lines.push([at(cursor),at(end)]);
+    }
+
+    function wall(surface,excluded){
+      const {side,frame,regions,outline:contour}=surface;
+      const wallEdge=contour.map(([u,v])=>facePoint(frame,u,v));
+      if(excluded){
+        outline(wallEdge);
+        if(regions.length===1){
+          const [uMin,uMax,vMin,vMax]=regions[0],width=(uMax-uMin)/2,height=(vMax-vMin)/2;
+          const u=(uMax+uMin)/2,v=(vMax+vMin)/2,rim=Math.min(frameSize,width/2,height/2);
+          const inner=rectangularRing(frame,u,v,width-rim,height-rim,0);
+          const back=rectangularRing(frame,u,v,width-rim,height-rim,-lining);
+          bridge(wallEdge,inner,edgeColor);
+          bridge(inner,back,COLORS.liner);
+          outline(inner);
+        }
+        return;
+      }
+      const holes=openings.filter(opening=>opening.panel===surface);
+      const xs=[...new Set([...regions.flatMap(area=>area.slice(0,2)),...holes.flatMap(({u,dw})=>[u-dw,u+dw])])].sort((a,b)=>a-b);
+      const ys=[...new Set([...regions.flatMap(area=>area.slice(2)),...holes.flatMap(({v,dh})=>[v-dh,v+dh])])].sort((a,b)=>a-b);
+      for(let x=0;x<xs.length-1;x++)for(let y=0;y<ys.length-1;y++){
+        const u=(xs[x]+xs[x+1])/2,v=(ys[y]+ys[y+1])/2;
+        if(!regions.some(([uMin,uMax,vMin,vMax])=>u>=uMin&&u<=uMax&&v>=vMin&&v<=vMax))continue;
+        if(holes.some(opening=>Math.abs(u-opening.u)<opening.dw&&Math.abs(v-opening.v)<opening.dh))continue;
+        const corners=[[xs[x],ys[y]],[xs[x+1],ys[y]],[xs[x+1],ys[y+1]],[xs[x],ys[y+1]]];
+        face(corners.map(([a,c])=>facePoint(frame,a,c,0)),panelColor);
+        face(corners.reverse().map(([a,c])=>facePoint(frame,a,c,-lining)),COLORS.liner);
+      }
+      for(const hole of holes){
+        if(hole.profile.shape==='round'){
+          bridge(openingRing(frame,hole,0,0,true),openingRing(frame,hole,0),panelColor);
+          bridge(openingRing(frame,hole,-lining,0,true),openingRing(frame,hole,-lining),COLORS.liner,true);
+        }
+        bridge(openingRing(frame,hole,0),openingRing(frame,hole,-lining),COLORS.liner);
+      }
+      outline(wallEdge);
+      if(split&&side?.axis===2){
+        const [start,end]=[0,overlap].map(x=>(x-frame.center[0])*frame.across[0]).sort((a,b)=>a-b);
+        seam(frame,true,start,end,holes);
+      }
+      if(split&&side?.axis===0&&regions[0][0]<0&&regions[0][1]>0)
+        seam(frame,false,-p.h/2,p.h/2,holes);
+    }
+
+    const preferredCutaway=['zMax','yMin','xMin','yMax','xMax','zMin'];
+    const cutaway=p.cover==='cutaway'?preferredCutaway.find(key=>!openings.some(opening=>opening.side.key===key)):null;
+    const revealFront=cutaway==='zMax'&&!openings.some(opening=>opening.side.key==='yMin');
+    component('housing',()=>panels.forEach(surface=>{
+      const key=surface.side?.key;
+      wall(surface,key===cutaway||revealFront&&key==='yMin');
+    }));
+    for(const opening of openings){
+      component(opening.name,()=>{
+        const frame=opening.panel.frame;
+        const thickness=Math.min(2,opening.dw*.10,opening.dh*.10);
+        const mouth=openingRing(frame,opening,COLLAR),base=openingRing(frame,opening,0);
+        const outerMouth=openingRing(frame,opening,COLLAR,thickness),outerBase=openingRing(frame,opening,0,thickness);
+        bridge(base,mouth,COLORS.liner);
+        bridge(outerMouth,outerBase,COLORS.collar);
+        bridge(mouth,outerMouth,COLORS.collar);
+        outline(outerMouth);
+      });
+    }
+
+    component('exchanger',()=>{
+      const {angle,side,height,axes}=exchangerLayout(p,overlap,connections),pitch=height/15,plateSide=side*.96;
+      const middle=overlap/2;
+      for(let i=0;i<15;i++){
+        const along=i%2!==0,z=(i-7)*pitch;
+        box([middle,0,z],[plateSide,plateSide,pitch*.34],along?COLORS.exchanger:COLORS.exchangerAlternate,angle);
+        const guide=axes[along?0:1],guideAngle=Math.atan2(guide[1],guide[0]);
+        const transverse=mul(axes[along?1:0],plateSide*.30);
+        for(const lane of [-1,0,1]){
+          const center=add([middle,0,z+pitch*.18],mul(transverse,lane));
+          box(center,[plateSide*.90,plateSide*.035,pitch*.025],along?COLORS.exchangerAlternate:COLORS.exchanger,guideAngle);
+        }
+      }
+      const rimHeight=height*.025;
+      for(const sign of [-1,1]){
+        const rim=box([middle,0,sign*(height-rimHeight)/2],[side,side,rimHeight],COLORS.exchangerFrame,angle);
+        outline(rim.slice(4));
+      }
+      const upright=side*.026,offset=(side-upright)/2;
+      for(const [x,y] of [[-1,-1],[1,-1],[1,1],[-1,1]]){
+        const corner=add(mul(axes[0],x*offset),mul(axes[1],y*offset));
+        box(add([middle,0,0],corner),[upright,upright,height-2*rimHeight],COLORS.exchangerFrame,angle);
+      }
+    });
+    return {faces,faceColors,lines,ports:connections,components,cutaway};
+  }
+
+  return Object.freeze({PORT_ROLES,SIDES,defaults,validate,ports,mesh,route,routeSections,isSplit,housingLengths});
+});
+</script>
+<script id="smb-junction-geometry-engine">
+/* Parametric SMB junctions based on the drawing symbols in the fabrication index. */
+(function(root,factory){
+  const api=factory();
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  if(root)root.VentSmbJunctionGeometry=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(){
+  'use strict';
+  const SEGMENTS=32,RADIUS_STEPS=8,MAX=1e9,EPSILON=1e-7;
+  const X=[1,0,0],Z=[0,0,1];
+  const add=(a,b)=>a.map((value,i)=>value+b[i]);
+  const sub=(a,b)=>a.map((value,i)=>value-b[i]);
+  const mul=(a,scale)=>a.map(value=>value*scale);
+  const mid=(a,b)=>a.map((value,i)=>(value+b[i])/2);
+  const length=v=>Math.hypot(...v);
+  const unit=v=>mul(v,1/length(v));
+  const dot=(a,b)=>a.reduce((sum,value,i)=>sum+value*b[i],0);
+  const radians=degrees=>degrees*Math.PI/180;
+  const field=(key,label)=>[key,label+' (mm)'];
+  const angle=['alpha','Winkel α (°)'];
+  const shapeFields={
+    aw:field('a','Breite a'),ah:field('a','Höhe a'),b:field('b','Höhe b am Anschluss V'),
+    d:field('d','Höhe d am Anschluss M'),h:field('h','Höhe h am Anschluss H'),
+    l:field('L','Länge L'),l1:field('L1','Länge L1'),x:field('x','Anlauflänge x'),
+    y:field('y','Auslauflänge y'),rectWidth:field('width','Rechteckbreite außerhalb der gezeichneten Ansicht')
+  };
+  const teeFields=[
+    shapeFields.aw,shapeFields.b,field('d','Höhe d am Anschluss H'),shapeFields.l,
+    field('e','Höhenabstand e zwischen Abgang M und Oberkante H'),field('f','Abstand f zwischen Abgang M und Anschluss H'),
+    field('h','Abgangslänge h in Richtung der Hauptachse'),field('R','Rundung R vor dem Abgang'),field('r','Rundung r hinter dem Abgang')
+  ];
+  const teeDefaults={a:600,b:400,d:350,L:1150,e:250,f:275,h:270,R:80,r:70};
+  const mixedFields=[shapeFields.ah,shapeFields.rectWidth,field('d1','Durchmesser d1'),shapeFields.l1,
+    shapeFields.x,shapeFields.y,field('x1','Abstand x1 zwischen Mittelachse und Mitte der Abgänge')];
+  const mixedDefaults={a:450,width:500,d1:250,L1:1000,x:75,y:90,x1:185};
+  const definitions=Object.freeze({
+    smb070:{name:'070 T-Stück gerade TG',group:'SMB',defaults:{...teeDefaults},fields:teeFields,
+      note:'Drei offene Anschlüsse V, H und M. M sitzt oben und geht mit den Rundungen R und r in den Kanal über.'},
+    smb071:{name:'071 T-Stück schräg TA',group:'SMB',defaults:{...teeDefaults,m:80,x:90,y:100},
+      fields:[...teeFields,field('m','Höhenversatz m am Anschluss H'),shapeFields.x,shapeFields.y],
+      note:'Die Hauptstrecke zwischen V und H steigt oder fällt um m. Die Anschlussflächen bleiben senkrecht zur jeweiligen Anschlussachse.'},
+    smb080:{name:'080 Hosenstück parallel',group:'SMB',defaults:{a:600,b:450,d:190,h:175,e:0,m:130,L:1000,x:80,y:85,alpha:80},
+      fields:[shapeFields.aw,shapeFields.b,shapeFields.d,shapeFields.h,field('e','Versatz e der Unterkante am Anschluss H'),field('m','Lichter Abstand m zwischen den Abgängen'),
+        shapeFields.l,shapeFields.x,shapeFields.y,angle],
+      note:'Zwei parallele Abgänge. Der Zeichnungswinkel zwischen den Innenflächen beträgt 80° und ist einstellbar.'},
+    smb081:{name:'081 Hosenstück winklig',group:'SMB',defaults:{a:600,b:450,d:200,h:180,e:240,L:850,x:80,y:60,alpha:45},
+      fields:[shapeFields.aw,shapeFields.b,shapeFields.d,shapeFields.h,field('e','Abgangslänge e'),shapeFields.l,shapeFields.x,shapeFields.y,angle],
+      note:'Zwei winklige Abgänge mit gleicher Länge e. α gibt den Winkel zwischen ihren Anschlussachsen an.'},
+    smb082:{name:'082 Hose eckig - rund',group:'SMB',defaults:{...mixedDefaults},fields:mixedFields,
+      note:'Ein Rechteckanschluss und zwei runde Abgänge. Die ergänzende Rechteckbreite bestimmt die Abmessung außerhalb der gezeichneten Ansicht.'},
+    smb083:{name:'083 Hose rund - eckig',group:'SMB',defaults:{...mixedDefaults,x1:285},fields:mixedFields,
+      note:'Ein Rundanschluss und zwei rechteckige Abgänge. Die ergänzende Rechteckbreite bestimmt die Abmessung außerhalb der gezeichneten Ansicht.'}
+  });
+  const has=kind=>Object.hasOwn(definitions,kind);
+  const halfWidth=profile=>profile.shape==='round'?profile.d/2:profile.b/2;
+  const halfHeight=profile=>profile.shape==='round'?profile.d/2:profile.h/2;
+  const rect=(b,h)=>({shape:'rect',b,h});
+  const round=d=>({shape:'round',d});
+  const port=(name,p,n,up,profile)=>({name,p,n,up,...profile});
+
+  // Keep the vertex order around the duct section. Every rim is open.
+  function ring(center,profile,start=0){
+    return Array.from({length:SEGMENTS},(_,i)=>{
+      const theta=(start+i)*2*Math.PI/SEGMENTS;
+      let c=Math.cos(theta),s=Math.sin(theta);
+      if(Math.abs(c)<1e-12)c=0;
+      if(Math.abs(s)<1e-12)s=0;
+      const scale=profile.shape==='round'?1:1/Math.max(Math.abs(c),Math.abs(s));
+      return [center[0],center[1]+halfWidth(profile)*c*scale,center[2]+halfHeight(profile)*s*scale];
+    });
+  }
+  function loft(from,to,faces,split=false){
+    for(let i=0;i<from.length;i++){
+      const next=(i+1)%from.length;
+      const a=from[i],b=from[next],c=to[next],d=to[i];
+      // The half-ring and the full outlet ring do not share a plane.
+      // Emit triangles where the changing sections can twist the panel.
+      if(split)faces.push([a,b,c],[a,c,d]);
+      else faces.push([a,b,c,d]);
+    }
+  }
+  function closed(loop){return [...loop,loop[0]];}
+  function interpolatedPath(start,end){
+    return Array.from({length:SEGMENTS/2-1},(_,i)=>add(start,mul(sub(end,start),(i+1)/(SEGMENTS/2))));
+  }
+  function halfRings(join){
+    const upper=join.slice(0,SEGMENTS/2+1);
+    const lower=[...join.slice(SEGMENTS/2),join[0]];
+    const divider=interpolatedPath(upper.at(-1),upper[0]);
+    return [upper.concat(divider),lower.concat(divider.slice().reverse())];
+  }
+
+  function roundedCorner(previous,corner,next,radius){
+    if(!radius)return [corner];
+    const before=sub(previous,corner),after=sub(next,corner);
+    const u=unit(before),v=unit(after);
+    const included=Math.acos(Math.max(-1,Math.min(1,dot(u,v))));
+    const trim=radius/Math.tan(included/2);
+    if(!(trim+EPSILON<Math.min(length(before),length(after))))throw Error('Die Rundungen R und r müssen zwischen die geraden Strecken passen.');
+    const first=add(corner,mul(u,trim)),last=add(corner,mul(v,trim));
+    const center=add(corner,mul(unit(add(u,v)),radius/Math.sin(included/2)));
+    const fromAngle=Math.atan2(first[1]-center[1],first[0]-center[0]);
+    const toAngle=Math.atan2(last[1]-center[1],last[0]-center[0]);
+    const travel=Math.atan2(Math.sin(toAngle-fromAngle),Math.cos(toAngle-fromAngle));
+    return [first,...Array.from({length:RADIUS_STEPS-1},(_,i)=>{
+      const theta=fromAngle+travel*(i+1)/RADIUS_STEPS;
+      return [center[0]+radius*Math.cos(theta),center[1]+radius*Math.sin(theta)];
+    }),last];
+  }
+
+  function outlinePlan(width){
+    const outline=[],openEdges=new Set(),rings=[],ports=[];
+    const across=(point,sign)=>[point[0],sign*width/2,point[1]];
+    function addPoint(point,open=false){
+      if(outline.length&&length(sub(point,outline.at(-1)))<EPSILON)return;
+      if(open)openEdges.add(outline.length-1);
+      outline.push(point);
+    }
+    function addPort(name,edge,direction,height){
+      const center=mid(...edge);
+      const n=[direction[0],0,direction[1]],up=n[0]<0?[n[2],0,-n[0]]:[-n[2],0,n[0]];
+      ports.push(port(name,[center[0],0,center[1]],n,up,rect(width,height)));
+      rings.push([across(edge[0],-1),across(edge[0],1),across(edge[1],1),across(edge[1],-1)]);
+    }
+    const addClosedPort=(name,edge,direction,height)=>{
+      openEdges.add(outline.length-1);
+      addPort(name,edge,direction,height);
+    };
+    return {
+      addPoint,addPort,addClosedPort,ports,
+      mesh(){
+        const left=outline.map(point=>across(point,-1)),right=outline.map(point=>across(point,1));
+        const faces=[left.slice(),right.slice().reverse()];
+        for(let i=0;i<outline.length;i++){
+          if(openEdges.has(i))continue;
+          const next=(i+1)%outline.length;
+          faces.push([left[i],right[i],right[next],left[next]]);
+        }
+        // Expose the rims and the longitudinal real folds for the measurement tools.
+        return {faces,lines:[...rings.map(closed),closed(left),closed(right)],ports};
+      }
+    };
+  }
+
+  function teePlan(kind,p){
+    const oblique=kind==='smb071';
+    const x=oblique?p.x:0,y=oblique?p.y:0,m=oblique?p.m:0;
+    const zLow=-p.b/2,zHigh=p.b/2,zEndLow=zLow+m,zEndHigh=zEndLow+p.d;
+    const topAt=value=>zHigh+(zEndHigh-zHigh)*(value-x)/(p.L-x-y);
+    const left=p.L-p.f-p.h,right=p.L-p.f,top=zEndHigh+p.e;
+    if(!(x+EPSILON<left&&right+EPSILON<p.L-y))throw Error('Der Abgang M muss zwischen die beiden Anschlussstrecken passen.');
+    if(!(top>Math.max(topAt(left),topAt(right))+EPSILON))throw Error('Der Abgang M muss oberhalb des Hauptkanals liegen.');
+    const startBottom=[0,zLow],startTop=[0,zHigh],endBottom=[p.L,zEndLow],endTop=[p.L,zEndHigh];
+    const upperLeft=[left,top],upperRight=[right,top];
+    const before=[x,zHigh],after=[p.L-y,zEndHigh];
+    const rightTurn=roundedCorner(after,[right,topAt(right)],upperRight,p.r);
+    const leftTurn=roundedCorner(upperLeft,[left,topAt(left)],before,p.R);
+    const plan=outlinePlan(p.a);
+    const pass=plan.addPoint;
+    [startBottom,[x,zLow],[p.L-y,zEndLow],endBottom].forEach(point=>pass(point));
+    pass(endTop,true);
+    pass(after);
+    rightTurn.forEach(point=>pass(point));
+    pass(upperRight);
+    pass(upperLeft,true);
+    leftTurn.forEach(point=>pass(point));
+    pass(before);
+    pass(startTop);
+    plan.addClosedPort('V',[startTop,startBottom],[-1,0],p.b);
+    plan.addPort('H',[endBottom,endTop],[1,0],p.d);
+    plan.addPort('M',[upperRight,upperLeft],[0,1],p.h);
+    return plan;
+  }
+
+  function parallelPlan(p){
+    const zLow=-p.b/2,zHigh=p.b/2;
+    const endLow=zLow+p.e,lowInner=endLow+p.h,highInner=lowInner+p.m,endHigh=highInner+p.d;
+    const sleeves=p.L-p.y,gapDepth=p.m/(2*Math.tan(radians(p.alpha)/2));
+    if(!(p.x+EPSILON<sleeves-gapDepth))throw Error('Die Länge L muss zu den Anschlussstrecken und zum Winkel der Gabel passen.');
+    const plan=outlinePlan(p.a),pass=plan.addPoint;
+    const startBottom=[0,zLow],startTop=[0,zHigh];
+    const hBottom=[p.L,endLow],hTop=[p.L,lowInner],mBottom=[p.L,highInner],mTop=[p.L,endHigh];
+    [startBottom,[p.x,zLow],[sleeves,endLow],hBottom].forEach(point=>pass(point));
+    pass(hTop,true);
+    [[sleeves,lowInner],[sleeves-gapDepth,(lowInner+highInner)/2],[sleeves,highInner],mBottom].forEach(point=>pass(point));
+    pass(mTop,true);
+    [[sleeves,endHigh],[p.x,zHigh],startTop].forEach(point=>pass(point));
+    plan.addClosedPort('V',[startTop,startBottom],[-1,0],p.b);
+    plan.addPort('H',[hBottom,hTop],[1,0],p.h);
+    plan.addPort('M',[mBottom,mTop],[1,0],p.d);
+    return plan;
+  }
+
+  function angledPlan(p){
+    if(!(p.y<p.e))throw Error('Die Auslauflänge y muss kürzer als der Abgang e sein.');
+    if(!(p.x+EPSILON<p.L))throw Error('Die Anlauflänge x muss kürzer als L sein.');
+    const theta=radians(p.alpha)/2;
+    const u=[Math.cos(theta),Math.sin(theta)],v=[u[0],-u[1]];
+    const startBottom=[0,-p.b/2],startTop=[0,p.b/2],splitter=[p.L,0];
+    const topNormal=[-u[1],u[0]],bottomNormal=[v[1],-v[0]];
+    const hTop=add(splitter,mul(v,p.e)),mBottom=add(splitter,mul(u,p.e));
+    const hBottom=add(hTop,mul(bottomNormal,p.h)),mTop=add(mBottom,mul(topNormal,p.d));
+    const lowerCollar=mul(v,-p.y),upperCollar=mul(u,-p.y);
+    const bottomBreak=add(hBottom,lowerCollar),topBreak=add(mTop,upperCollar);
+    if(!(bottomBreak[0]>p.x+EPSILON&&topBreak[0]>p.x+EPSILON))
+      throw Error('Die Anschlussstrecken und der Winkel lassen zu wenig Platz für die Abgänge.');
+    const plan=outlinePlan(p.a),pass=plan.addPoint;
+    [startBottom,[p.x,startBottom[1]],bottomBreak,hBottom].forEach(point=>pass(point));
+    pass(hTop,true);
+    [add(hTop,lowerCollar),splitter,add(mBottom,upperCollar),mBottom].forEach(point=>pass(point));
+    pass(mTop,true);
+    [topBreak,[p.x,startTop[1]],startTop].forEach(point=>pass(point));
+    plan.addClosedPort('V',[startTop,startBottom],[-1,0],p.b);
+    plan.addPort('H',[hBottom,hTop],v,p.h);
+    plan.addPort('M',[mBottom,mTop],u,p.d);
+    return plan;
+  }
+
+  function mixedPlan(kind,p){
+    const roundFirst=kind==='smb083';
+    const inlet=roundFirst?round(p.d1):rect(p.width,p.a);
+    const outlet=roundFirst?rect(p.width,p.a):round(p.d1);
+    const startCollar=roundFirst?p.y:p.x,endCollar=roundFirst?p.x:p.y;
+    const neck=p.L1-endCollar;
+    if(!(startCollar+EPSILON<neck))throw Error('L1 muss die beiden geraden Anschlussstrecken übersteigen.');
+    if(!(p.x1>halfHeight(outlet)+EPSILON))throw Error('Der Abstand x1 muss größer als der halbe Abgangsquerschnitt sein.');
+    const joint=startCollar+(neck-startCollar)*.60;
+    const ports=[
+      port('V',[0,0,0],mul(X,-1),Z,inlet),
+      port('H',[p.L1,0,-p.x1],X,Z,outlet),
+      port('M',[p.L1,0,p.x1],X,Z,outlet)
+    ];
+    return {ports,mesh(){
+      const faces=[],lines=[];
+      const entry=ring(ports[0].p,inlet),join=ring([joint,0,0],inlet);
+      const afterStart=startCollar?ring([startCollar,0,0],inlet):entry;
+      if(startCollar)loft(entry,afterStart,faces);
+      loft(afterStart,join,faces);
+      lines.push(closed(entry));
+      const [upper,lower]=halfRings(join);
+      for(const [index,inner,start] of [[1,lower,SEGMENTS/2],[2,upper,0]]){
+        const {p:center}=ports[index],end=ring(center,outlet,start);
+        const beforeEnd=endCollar?ring([neck,center[1],center[2]],outlet,start):end;
+        loft(inner,beforeEnd,faces,true);
+        if(endCollar)loft(beforeEnd,end,faces);
+        lines.push(closed(end));
+      }
+      return {faces,lines,ports};
+    }};
+  }
+
+  function makePlan(kind,p){
+    if(!has(kind))throw Error('Unbekanntes SMB-Abzweigformteil.');
+    if(!p||typeof p!=='object')throw Error('Die SMB-Maße fehlen.');
+    for(const [key,label] of definitions[kind].fields){
+      const number=p[key],canBeZero=['R','r','x','y','e'].includes(key);
+      const canBeSigned=key==='m'&&kind==='smb071'||key==='e'&&kind==='smb080';
+      if(!Number.isFinite(number)||Math.abs(number)>MAX||(!canBeSigned&&(canBeZero?number<0:number<=0))){
+        throw Error(label+' liegt außerhalb des zulässigen Bereichs.');
+      }
+      if(key==='alpha'&&(number<1||number>170))throw Error('Der Winkel α muss zwischen 1° und 170° liegen.');
+    }
+    if(kind==='smb070'||kind==='smb071')return teePlan(kind,p);
+    if(kind==='smb080')return parallelPlan(p);
+    if(kind==='smb081')return angledPlan(p);
+    return mixedPlan(kind,p);
+  }
+  function validate(kind,p){try{makePlan(kind,p);return '';}catch(error){return error.message;}}
+  const mesh=(kind,p)=>makePlan(kind,p).mesh();
+  const ports=(kind,p)=>makePlan(kind,p).ports;
+  function centerlines(kind,p){
+    const [entry,lower,upper]=ports(kind,p);
+    const middle=(a,b)=>a+(b-a)*.5;
+    let junction,midpoints;
+    if(kind==='smb070'||kind==='smb071'){
+      const x=upper.p[0],entryLength=kind==='smb071'?p.x:0,exitLength=kind==='smb071'?p.y:0;
+      junction=[x,0,lower.p[2]*(x-entryLength)/(p.L-entryLength-exitLength)];
+      midpoints=[[entryLength,0,entry.p[2]],[p.L-exitLength,0,lower.p[2]]];
+    }else if(kind==='smb080'){
+      const sleeve=p.L-p.y,gapDepth=p.m/(2*Math.tan(radians(p.alpha)/2));
+      const split=middle(p.x,sleeve-gapDepth),center=middle(lower.p[2]-p.h/2,upper.p[2]+p.d/2);
+      junction=[split,0,center*(split-p.x)/(sleeve-p.x)];
+      midpoints=[[p.x,0,0],[sleeve,0,lower.p[2]],[sleeve,0,upper.p[2]]];
+    }else if(kind==='smb081'){
+      junction=[middle(p.x,p.L),0,0];
+      midpoints=[[p.x,0,0],sub(lower.p,mul(lower.n,p.y)),sub(upper.p,mul(upper.n,p.y))];
+    }else{
+      const startCollar=kind==='smb083'?p.y:p.x,endCollar=kind==='smb083'?p.x:p.y;
+      junction=[startCollar+(p.L1-endCollar-startCollar)*.60,0,0];
+      midpoints=[[startCollar,0,0],[p.L1-endCollar,0,lower.p[2]],[p.L1-endCollar,0,upper.p[2]]];
+    }
+    return [entry,lower,upper].map(({p:origin},index)=>{
+      const nodes=midpoints[index]?[origin,midpoints[index],junction]:[origin,junction];
+      return {points:nodes.filter((point,node)=>!node||length(sub(point,nodes[node-1]))>EPSILON),startPort:index,endPort:null};
+    });
+  }
+  function adaptDraft(kind,p,target){
+    if(kind==='smb083'){
+      if(target.shape==='round')p.d1=target.d;
+    }else if(target.shape==='rect'){
+      if(kind==='smb082'){p.width=target.b;p.a=target.h;}
+      else{p.a=target.b;p.b=target.h;}
+    }
+    return p;
+  }
+  return Object.freeze({definitions,has,validate,mesh,ports,centerlines,adaptDraft});
+});
+</script>
+<script id="smb-geometry-engine">
+/* Parametric planning geometry from the SMB fabrication overview.
+ * Diagram letters identify editable dimensions. Defaults are planning examples.
+ */
+(function(root,factory){
+  const junctions=typeof module==='object'&&module.exports?
+    require('./smb_junction_geometry.js'):root.VentSmbJunctionGeometry;
+  const api=factory(junctions);
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  if(root)root.VentSmbGeometry=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(Junctions){
+  'use strict';
+  const SEGMENTS=32,MAX_DIMENSION=1e9,TAU=2*Math.PI;
+  const X=Object.freeze([1,0,0]),Z=Object.freeze([0,0,1]);
+  const add=(a,b)=>a.map((value,i)=>value+b[i]);
+  const sub=(a,b)=>a.map((value,i)=>value-b[i]);
+  const mul=(point,factor)=>point.map(value=>value*factor||0);
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const radians=degrees=>degrees*Math.PI/180;
+  const sinCos=angle=>{
+    const clean=value=>Math.abs(value)<1e-14?0:value;
+    return [clean(Math.sin(angle)),clean(Math.cos(angle))];
+  };
+  const rect=(b,h)=>({shape:'rect',b,h});
+  const round=d=>({shape:'round',d});
+  const section=(point,profile,t=X,up=Z)=>({point,profile,t,up});
+  const dimensions={
+    a:['a','a · Anschlussbreite V (mm)'],
+    b:['b','b · Anschlusshöhe V (mm)'],
+    c:['c','c · Anschlussbreite H (mm)'],
+    d:['d','d · Anschlusshöhe H (mm)'],
+    dn:['dn','d · Rundanschluss-Durchmesser (mm)'],
+    l:['l','L · Baulänge (mm)'],
+    coneLength:['l','L1 · Übergangslänge (mm)'],
+    x:['x','x · Gerade Länge V (mm)'],
+    y:['y','y · Gerade Länge H (mm)'],
+    g:['g','g · Gerade Länge am Rundanschluss (mm)'],
+    e:['e','e · Abstand der Oberkanten (mm)'],
+    f:['f','f · Abstand der rechten Kanten (mm)'],
+    rise:['e','e · Höhenversatz der Unterkanten (mm)'],
+    lead:['e','e · Gerade Länge V (mm)'],
+    tail:['f','f · Gerade Länge H (mm)'],
+    r:['r','r · Innenradius (mm)'],
+    ro:['ro','RO · Radius oben (mm)'],
+    ru:['ru','RU · Radius unten (mm)'],
+    alpha:['alpha','α · Winkel (°)'],
+    shoeA:['a','a · Tiefe des Aufsatzes (mm)'],
+    shoeB:['b','b · Breite des Aufsatzes (mm)'],
+    shoeLength:['l','L · Höhe des Aufsatzes (mm)'],
+    shoeBig:['largeRadius','R · Großer Fußradius (mm)'],
+    shoeSmall:['r','r · Kleiner Fußradius (mm)'],
+    d1:['dn','d1 · Durchmesser V (mm)'],
+    d2:['dn2','d2 · Durchmesser H (mm)'],
+    axisOffset:['x1','x1 · Höhenversatz der Achsen (mm)']
+  };
+  const labelSymbol=label=>label.split(' · ',1)[0].replace(/ \(mm\)| \(°\)$/,'');
+  const field=key=>dimensions[key];
+  const defaultNotes={
+    shell:'Parametrische Planungsgeometrie gemäß SMB-Übersicht. Die Maßbuchstaben entsprechen der Zeichnung.',
+    cap:'Einseitiger Abschluss mit den Anschlussmaßen a und b.',
+    elbow:'r ist der Innenradius. e und f sind die geraden Enden in der Bogenebene.',
+    offset:'e wird von Unterkante V zu Unterkante H gemessen. RO und RU sind die Innenradien an den Umlenkungen.',
+    asymmetric:'e und f sind vorzeichenbehaftete Kantenabstände im Blick von V nach H.'
+  };
+  const defs={};
+  function define(code,title,keys,defaults,shape,note=defaultNotes.shell,inlet=['a','b']){
+    const name=code+' '+title;
+    defs['smb'+code]={
+      name,group:'SMB',shape,inlet,defaults:{name,article:code,...defaults},
+      fields:keys.map(field),note
+    };
+  }
+  const rectangle={a:600,b:400},reduction={...rectangle,c:400,d:250,l:650,x:50,y:50};
+  const elbow={...rectangle,e:140,f:140,r:100,alpha:90},roundTransition={...rectangle,dn:315,l:650,x:50,g:50};
+  const offset={...rectangle,e:180,l:950,x:80,y:80,ro:100,ru:100};
+  const cone={dn:400,dn2:250,l:550,x:40,y:40};
+  define('001','Boden BO',['a','b'],rectangle,'cap',defaultNotes.cap);
+  define('010','Kanal gerade KT',['a','b','l'],{...rectangle,l:1000},'straight');
+  define('015','Aufsatz (Schuhstück)',['shoeA','shoeB','shoeLength','shoeBig','shoeSmall'],
+    {...rectangle,l:300,largeRadius:120,r:70},'shoe');
+  define('020','Bogen symmetrisch BS',['a','b','lead','tail','r','alpha'],elbow,'bend',defaultNotes.elbow);
+  define('021','Bogenübergang BA',['a','b','d','lead','tail','r','alpha'],
+    {...elbow,d:280},'bend',defaultNotes.elbow);
+  define('030','Winkel symmetrisch WS',['a','b','lead','tail','r','alpha'],elbow,'angle',defaultNotes.elbow);
+  define('031','Winkelübergang WA',['a','b','d','lead','tail','r','alpha'],
+    {...elbow,d:280},'angle',defaultNotes.elbow);
+  define('040','Übergang symmetrisch US',['a','b','c','d','l','x','y'],reduction,'reduction');
+  define('041','Übergang asymmetrisch UA',['a','b','c','d','l','x','y','e','f'],
+    {...reduction,e:30,f:40},'reduction',defaultNotes.asymmetric);
+  define('050','Übergang rund-eckig symmetrisch RS',['a','b','dn','l','x','g'],roundTransition,'roundTransition');
+  define('051','Übergang rund-eckig asymmetrisch RA',['a','b','dn','l','x','g','e','f'],
+    {...roundTransition,e:25,f:55},'roundTransition',defaultNotes.asymmetric);
+  define('052','Übergang rund-eckig winklig',['a','b','dn','l','x','g','e','f','alpha'],
+    {...roundTransition,e:25,f:55,alpha:20},'roundTransition',defaultNotes.asymmetric);
+  define('060','Etage symmetrisch ES',['a','b','rise','l','x','y','ro','ru'],offset,'offset',defaultNotes.offset);
+  define('061','Etagenübergang EA',['a','b','d','rise','l','x','y','ro','ru'],
+    {...offset,d:280},'offset',defaultNotes.offset);
+  Object.assign(defs,Junctions?.definitions);
+  define('110','Konus',['d1','d2','coneLength','x','y'],cone,'cone',defaultNotes.shell,['dn']);
+  define('111','Schiefer Konus',['d1','d2','coneLength','x','y','axisOffset','alpha'],
+    {...cone,x1:60,alpha:20},'cone','L1 ist der axiale Abstand zwischen den Übergangsebenen. x1 verschiebt die Achse des Anschlusses H.',['dn']);
+  const definitions=Object.freeze(defs);
+  const kinds=Object.freeze(Object.keys(definitions));
+  const has=kind=>Object.prototype.hasOwnProperty.call(definitions,kind);
+  const pointX=x=>[x,0,0];
+  function port(station,name,normal){
+    return {p:station.point,n:normal.slice(),up:station.up.slice(),...station.profile,name};
+  }
+
+  function regularSections(kind,p,shape){
+    const from=section([0,0,0],shape==='cone'?round(p.dn):rect(p.a,p.b));
+    if(shape==='cap')return [from];
+    if(shape==='straight')return [from,section(pointX(p.l),from.profile)];
+    const rectangular=shape==='reduction';
+    const cone=shape==='cone';
+    const to=rectangular?rect(p.c,p.d):round(cone?p.dn2:p.dn);
+    const lead=p.x,tail=shape==='roundTransition'?p.g:p.y;
+    const angled=kind==='smb052'||kind==='smb111';
+    const asymmetric=kind==='smb041'||kind==='smb051'||kind==='smb052';
+    const [sin,cos]=sinCos(radians(angled?p.alpha:0));
+    const t=[cos,0,-sin],up=[sin,0,cos];
+    const endY=asymmetric?-p.a/2+p.f+(rectangular?p.c:to.d)/2:0;
+    const endZ=kind==='smb111'?p.x1:asymmetric?p.b/2-p.e-(rectangular?p.d:to.d*cos)/2:0;
+    // The angled rectangular-to-round drawing has L projected to the
+    // lower mouth edge. The cone's L1 ends at the tail-neck centre.
+    const transitionEnd=cone?[lead+p.l,0,endZ]:
+      sub([p.l+sin*(to.d??0)/2,endY,endZ],mul(t,tail));
+    const sections=[from];
+    if(lead>0)sections.push(section(pointX(lead),from.profile));
+    sections.push(section(transitionEnd,to,t,up));
+    if(tail>0)sections.push(section(add(transitionEnd,mul(t,tail)),to,t,up));
+    return sections;
+  }
+
+  function shoeSections(p){
+    const sectionCount=18;
+    const heights=[...new Set([
+      ...Array.from({length:sectionCount+1},(_,i)=>p.l*i/sectionCount),p.l-p.r,p.l-p.largeRadius
+    ])].sort((a,b)=>a-b);
+    const widening=(x,r)=>{
+      const arc=Math.max(0,x-(p.l-r));
+      return r-Math.sqrt(Math.max(0,r*r-arc*arc));
+    };
+    return heights.map(x=>{
+      const low=widening(x,p.r),high=widening(x,p.largeRadius);
+      return section([x,0,(high-low)/2],rect(p.a,p.b+low+high));
+    });
+  }
+
+  function elbowSections(p,shape){
+    const degrees=p.alpha,angle=radians(degrees),outletHeight=p.d??p.b;
+    const inRadius=p.r+p.b,outRadius=p.r+outletHeight;
+    const [endSin,endCos]=sinCos(angle);
+    const miter=shape==='angle';
+    const divisionCount=Math.max(8,Math.ceil(degrees/7.5));
+    const angles=Array.from({length:divisionCount+1},(_,i)=>angle*i/divisionCount);
+    if(miter){
+      const corner=Math.atan2(outRadius-inRadius*endCos,inRadius*endSin);
+      if(!angles.some(value=>Math.abs(value-corner)<1e-12))angles.push(corner);
+      angles.sort((a,b)=>a-b);
+    }
+    const arcCenter=[p.e,0,p.b/2+p.r],result=[];
+    if(p.e>0)result.push(section([0,0,0],rect(p.a,p.b)));
+    for(const theta of angles){
+      const [sin,cos]=sinCos(theta),up=[-sin,0,cos],t=[cos,0,sin];
+      const inner=sub(arcCenter,mul(up,p.r));
+      let height=p.b+(outletHeight-p.b)*theta/angle;
+      if(miter){
+        const [,tailCos]=sinCos(angle-theta);
+        height=Math.min(cos>0?inRadius/cos:Infinity,tailCos>0?outRadius/tailCos:Infinity)-p.r;
+      }
+      result.push(section(sub(inner,mul(up,height/2)),rect(p.a,height),t,up));
+    }
+    if(p.f>0){
+      const last=result.at(-1);
+      result.push(section(add(last.point,mul(last.t,p.f)),last.profile,last.t,last.up));
+    }
+    return result;
+  }
+
+  function offsetTurn(axial,lift,radiusSum){
+    if(lift<1e-8)return {angle:0,straight:axial};
+    const limit=axial<radiusSum?Math.asin(axial/radiusSum):Math.PI/2-1e-8;
+    const height=angle=>radiusSum*(1-Math.cos(angle))+
+      Math.max(0,axial-radiusSum*Math.sin(angle))*Math.tan(angle);
+    if(height(limit)<lift)return null;
+    let low=0,high=limit;
+    for(let i=0;i<60;i++){
+      const middle=(low+high)/2;
+      if(height(middle)<lift)low=middle;
+      else high=middle;
+    }
+    const angle=(low+high)/2;
+    return {angle,straight:Math.max(0,(axial-radiusSum*Math.sin(angle))/Math.cos(angle))};
+  }
+
+  function offsetSections(p){
+    const outHeight=p.d??p.b,inlet=rect(p.a,p.b),outlet=rect(p.a,outHeight);
+    const lift=p.e+(outHeight-p.b)/2,sign=Math.sign(lift)||1;
+    const axial=p.l-p.x-p.y;
+    const firstRadius=p.ru+p.b/2,lastRadius=p.ro+outHeight/2;
+    const {angle,straight}=offsetTurn(axial,Math.abs(lift),firstRadius+lastRadius);
+    const count=Math.max(4,Math.ceil(angle/radians(7.5))),sections=[section([0,0,0],inlet)];
+    function addSection(point,profile,span=0){
+      const [sin,cos]=sinCos(span);
+      const previous=sections.at(-1);
+      if(Math.hypot(...sub(previous.point,point))<1e-8)return;
+      sections.push(section(point,profile,[cos,0,sin*sign],[-sin*sign,0,cos]));
+    }
+    addSection(pointX(p.x),inlet);
+    for(let i=1;i<=count;i++){
+      const t=angle*i/count,[sin,cos]=sinCos(t);
+      addSection([p.x+firstRadius*sin,0,sign*firstRadius*(1-cos)],inlet,t);
+    }
+    const start=sections.at(-1).point,[sin,cos]=sinCos(angle);
+    const diagonal=add(start,[straight*cos,0,straight*sin*sign]);
+    addSection(diagonal,outlet,angle);
+    for(let i=1;i<=count;i++){
+      const t=angle*(1-i/count),[tailSin,tailCos]=sinCos(t);
+      const atEnd=i===count;
+      const point=atEnd?[p.l-p.y,0,lift]:add(diagonal,
+        [lastRadius*(sin-tailSin),0,sign*lastRadius*(tailCos-cos)]);
+      addSection(point,outlet,t);
+    }
+    addSection([p.l,0,lift],outlet);
+    return sections;
+  }
+
+  function ownSections(kind,p){
+    const shape=definitions[kind].shape;
+    if(shape==='bend'||shape==='angle')return elbowSections(p,shape);
+    if(shape==='offset')return offsetSections(p);
+    if(shape==='shoe')return shoeSections(p);
+    return regularSections(kind,p,shape);
+  }
+
+  function validate(kind,input){
+    if(!has(kind))return 'Unbekanntes SMB-Bauteil.';
+    if(!input||typeof input!=='object'||Array.isArray(input))return 'Die SMB-Maße fehlen.';
+    if(Junctions?.has(kind))return Junctions.validate(kind,input);
+    const p=input,shape=definitions[kind].shape;
+    const positive=new Set(['a','b','c','d','dn','dn2','l','r','largeRadius','ro','ru']);
+    for(const [key,label] of definitions[kind].fields){
+      const value=p[key];
+      if(!Number.isFinite(value)||Math.abs(value)>MAX_DIMENSION||
+        positive.has(key)&&value<=0||['x','y','g'].includes(key)&&value<0){
+        return 'Ungültiges SMB-Maß '+labelSymbol(label)+'.';
+      }
+    }
+    if(shape==='shoe'&&Math.max(p.r,p.largeRadius)>p.l)return 'Die Fußradien dürfen die Höhe des Aufsatzes nicht überschreiten.';
+    if(shape==='bend'||shape==='angle'){
+      if(p.alpha<=0||p.alpha>180||shape==='angle'&&p.alpha===180)return 'Der Bogenwinkel muss größer als 0° sein. Ein Winkelstück benötigt weniger als 180°.';
+      if(p.e<0||p.f<0)return 'Die geraden Enden e und f dürfen nicht negativ sein.';
+      const projected=Math.cos(radians(p.alpha));
+      if(shape==='angle'&&Math.min(p.r+p.b,p.r+(p.d??p.b))<=Math.max(p.r+p.b,p.r+(p.d??p.b))*projected){
+        return 'Winkel oder Anschlussmaße ergeben keine getrennten Endkonturen.';
+      }
+    }
+    if(shape==='reduction'||shape==='roundTransition'||shape==='offset'){
+      const tail=shape==='roundTransition'?p.g:p.y;
+      if(p.l<=p.x+tail)return 'Die Baulänge muss größer als die Summe der geraden Enden sein.';
+    }
+    if(kind==='smb052'||kind==='smb111'){
+      if(Math.abs(p.alpha)>=90)return 'Der Anschlusswinkel muss zwischen −90° und +90° liegen.';
+      const [sin,cos]=sinCos(radians(p.alpha));
+      const radius=(shape==='cone'?p.dn2:p.dn)/2;
+      const clearance=shape==='cone'?p.l:p.l-p.x-p.g*cos+sin*radius;
+      if(clearance<=Math.abs(sin)*radius)return 'Für den gewinkelten Anschluss eine größere Übergangslänge wählen.';
+    }
+    if(shape==='offset'){
+      const outletHeight=p.d??p.b;
+      const axial=p.l-p.x-p.y,lift=Math.abs(p.e+(outletHeight-p.b)/2);
+      const turn=offsetTurn(axial,lift,p.ru+p.ro+(p.b+outletHeight)/2);
+      if(!turn||turn.straight<1e-7&&p.b!==outletHeight)return 'Versatz und Radien benötigen mehr gerade Übergangslänge.';
+    }
+    return '';
+  }
+
+  function checkedSections(kind,p){
+    const error=validate(kind,p);
+    if(error)throw Error(error);
+    return ownSections(kind,p);
+  }
+  function sectionPorts(sections){
+    const first=sections[0],last=sections.at(-1);
+    const result=[port(first,'V',mul(first.t,-1))];
+    if(last!==first)result.push(port(last,'H',last.t));
+    return result;
+  }
+  function ports(kind,p){
+    if(Junctions?.has(kind))return Junctions.ports(kind,p);
+    return sectionPorts(checkedSections(kind,p));
+  }
+
+  function ring(station,compact){
+    const {profile,point,t,up}=station,across=cross(up,t);
+    const vertex=(y,z)=>add(point,add(mul(across,y),mul(up,z)));
+    if(compact)return [[1,1],[-1,1],[-1,-1],[1,-1]].map(([y,z])=>vertex(y*profile.b/2,z*profile.h/2));
+    return Array.from({length:SEGMENTS},(_,i)=>{
+      const [sin,cos]=sinCos(TAU*i/SEGMENTS);
+      if(profile.shape==='round')return vertex(profile.d*cos/2,profile.d*sin/2);
+      const scale=1/Math.max(Math.abs(cos),Math.abs(sin));
+      return vertex(profile.b*cos*scale/2,profile.h*sin*scale/2);
+    });
+  }
+  function mesh(kind,p){
+    if(Junctions?.has(kind))return Junctions.mesh(kind,p);
+    const sections=checkedSections(kind,p);
+    const compact=sections.every(station=>station.profile.shape==='rect');
+    const rings=sections.map(station=>ring(station,compact)),first=rings[0],last=rings.at(-1);
+    const faces=[],lines=[[...first,first[0]]];
+    for(let j=1;j<rings.length;j++){
+      const a=rings[j-1],b=rings[j];
+      for(let i=0;i<a.length;i++){
+        const next=(i+1)%a.length;
+        const points=[a[i],a[next],b[next],b[i]];
+        const edges=points.slice(1).map(point=>sub(point,points[0]));
+        const scale=Math.max(...edges.map(edge=>Math.hypot(...edge)));
+        const [u,v,w]=edges.map(edge=>mul(edge,1/scale));
+        const normal=cross(u,v);
+        const volume=normal.reduce((sum,value,axis)=>sum+value*w[axis],0);
+        // Split twisted sheets once so the renderer and area report use
+        // the same surface regardless of the viewing direction.
+        if(Math.abs(volume)>Math.hypot(...normal)*1e-12){
+          faces.push([points[0],points[1],points[2]],[points[0],points[2],points[3]]);
+        }else faces.push(points);
+      }
+    }
+    if(rings.length===1)faces.push(first);
+    else lines.push([...last,last[0]]);
+    return {faces,lines,ports:sectionPorts(sections)};
+  }
+  function profiles(kind,p){
+    const connectors=ports(kind,p);
+    return {a:connectors[0],b:connectors[1]??connectors[0]};
+  }
+  function size(kind,p){
+    const number=new Intl.NumberFormat('de-DE',{maximumFractionDigits:2});
+    const angleKeys=new Set(['alpha','splitAngle']);
+    return definitions[kind].fields.map(field=>{
+      const [key,label]=Array.isArray(field)?field:[field.key,field.label];
+      const value=p[key];
+      return Number.isFinite(value)?labelSymbol(label)+' '+number.format(value)+(angleKeys.has(key)?'°':' mm'):null;
+    }).filter(Boolean).join(' / ');
+  }
+  function adaptDraft(kind,p,target){
+    if(!target||!has(kind))return p;
+    const headers=definitions[kind].inlet;
+    if(!headers)return Junctions?.adaptDraft?.(kind,p,target)??p;
+    if(headers.length===2&&target.shape==='rect'){
+      p[headers[0]]=target.b;
+      p[headers[1]]=target.h;
+    }else if(headers.length===1&&target.shape==='round')p[headers[0]]=target.d;
+    return p;
+  }
+  function flowSections(kind,p,fromPort,toPort,commonPort){
+    if(Junctions?.has(kind))return Junctions.flowSections?.(kind,p,fromPort,toPort,commonPort)??[];
+    if(!((fromPort===0&&toPort===1)||(fromPort===1&&toPort===0)))return [];
+    const sections=checkedSections(kind,p).map(({point,profile,t,up})=>({
+      point,lateral:mul(cross(up,t),(profile.b??profile.d)/2),vertical:mul(up,(profile.h??profile.d)/2)
+    }));
+    return fromPort===0?sections:sections.reverse();
+  }
+  function centerlines(kind,p){
+    if(Junctions?.has(kind))return Junctions.centerlines?.(kind,p)??[];
+    const path=checkedSections(kind,p).map(station=>station.point);
+    return path.length>1?[{startPort:0,endPort:1,points:path}]:[];
+  }
+  return Object.freeze({definitions,kinds,has,validate,ports,mesh,profiles,size,adaptDraft,flowSections,centerlines});
+});
+</script>
+<script id="smb-bom-engine">
+/* Columns and fabrication quantities for the SMB form. */
+(function(root,factory){
+  const smb=typeof module==='object'&&module.exports?
+    require('./smb_geometry.js'):root.VentSmbGeometry;
+  const api=factory(smb);
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  if(root)root.VentSmbBom=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(Smb){
+  'use strict';
+
+  const columns=Object.freeze([
+    {key:'pos',label:'Pos.'},{key:'quantity',label:'Stck.'},
+    {key:'short',label:'Kurzzeichen'},{key:'code',label:'Kennzahl'},
+    {key:'a',label:'a',group:'Querschnitt V'},{key:'b',label:'b',group:'Querschnitt V'},
+    {key:'c',label:'c',group:'Querschnitt H'},{key:'d',label:'d',group:'Querschnitt H'},
+    {key:'signE',label:'±'},{key:'e',label:'e'},{key:'signF',label:'±'},{key:'f',label:'f'},
+    {key:'g',label:'g',group:'Querschnitt M'},{key:'h',label:'h',group:'Querschnitt M'},
+    {key:'r',label:'r'},{key:'R',label:'R'},{key:'x',label:'x'},{key:'y',label:'y'},
+    {key:'l',label:'L'},{key:'alpha',label:'α'},
+    {key:'v',label:'V',group:'Verbindung an'},{key:'joinH',label:'H',group:'Verbindung an'},
+    {key:'joinM',label:'M',group:'Verbindung an'},
+    {key:'pressure',label:'Druckstufe'},{key:'tightness',label:'Dichtheit'},{key:'remarks',label:'Bemerkung'}
+  ].map(Object.freeze));
+
+  const shortCodes={
+    '001':'BO','010':'KT','020':'BS','021':'BA','030':'WS','031':'WA','040':'US',
+    '041':'UA','050':'RS','051':'RA','060':'ES','061':'EA','070':'TG','071':'TA'
+  };
+  const sections={
+    V:{width:'a',height:'b',diameter:'a',frame:'v'},
+    H:{width:'c',height:'d',diameter:'d',frame:'joinH'},
+    M:{width:'g',height:'h',diameter:'g',frame:'joinM'}
+  };
+  const edgeOffsets=new Set(['smb041','smb051','smb052']);
+  const lowerOffsets=new Set(['smb060','smb061','smb080']);
+  const numbers=new Intl.NumberFormat('de-DE',{maximumSignificantDigits:21,useGrouping:false});
+
+  function format(value){
+    return typeof value==='number'?numbers.format(value===0?0:value):String(value??'');
+  }
+
+  function normalizeSpecification(value){
+    const specification={};
+    if(!value||typeof value!=='object')return specification;
+    for(const key of ['pressure','tightness','remark']){
+      if(!Object.hasOwn(value,key)||typeof value[key]!=='string')continue;
+      const content=(key==='remark'?value[key].replace(/\r\n?/g,'\n'):value[key].replace(/\s+/gu,' ')).trim();
+      if(content)specification[key]=content;
+    }
+    return specification;
+  }
+
+  function signed(row,key,sign,value){
+    row[key]=Math.abs(value);
+    if(value!==0)row[sign]=value<0?'-':'+';
+  }
+
+  function sectionKeys(kind,port){
+    if(kind==='smb015')return sections[port.name==='V'?'H':'V'];
+    return sections[port.name];
+  }
+
+  function sectionDimensions(row,kind,definition,p,ports){
+    for(const port of ports){
+      const keys=sectionKeys(kind,port);
+      if(port.shape==='round'){
+        row[keys.diameter]='Ø '+format(port.d);
+        continue;
+      }
+      row[keys.width]=port.b;
+      // Use the nominal outlet size to avoid interpolation roundoff in bends.
+      row[keys.height]=port.name==='H'&&(definition.shape==='bend'||definition.shape==='angle')?
+        (p.d??p.b):port.h;
+    }
+  }
+
+  function connectionFrames(row,kind,ports,sets){
+    for(const set of sets){
+      const port=ports[set.port];
+      if(port?.shape!=='rect')continue;
+      const size=String(set.params?.flange);
+      const screw=set.params?.screw;
+      if(['20','30','40'].includes(size)&&['M8','M10'].includes(screw)){
+        row[sectionKeys(kind,port).frame]=size+' / '+screw;
+      }
+    }
+  }
+
+  function fabricationRow(part,definition,framesFor){
+    const {kind,p}=part,code=kind.slice(3);
+    const row={code,short:shortCodes[code],...normalizeSpecification(p.smbSpecification)};
+    const fields=new Set(definition.fields.map(([key])=>key));
+    const ports=Smb.ports(kind,p);
+    sectionDimensions(row,kind,definition,p,ports);
+    connectionFrames(row,kind,ports,framesFor?.(part)??[]);
+
+    for(const key of ['r','R','x','y','alpha']){
+      if(fields.has(key))row[key]=p[key];
+    }
+    if(fields.has('largeRadius'))row.R=p.largeRadius;
+    if(fields.has('L'))row.l=p.L;
+    if(fields.has('l')&&definition.shape!=='cone')row.l=p.l;
+    if(fields.has('e')){
+      if(edgeOffsets.has(kind)||lowerOffsets.has(kind))signed(row,'e','signE',p.e);
+      else row.e=p.e;
+    }
+    if(fields.has('f')){
+      if(edgeOffsets.has(kind))signed(row,'f','signF',p.f);
+      else row.f=p.f;
+    }
+
+    const details=[];
+    const note=(label,value)=>details.push(label+' '+format(value)+' mm');
+    if(kind==='smb015')details.push('a und b laut Skizze am Anschluss H');
+    if(kind==='smb083')details.push('V im CAD rund, in der Skizze am oberen Abgang');
+    if(fields.has('g'))note('g (gerade Länge H)',p.g);
+    if(fields.has('ro'))note('RO',p.ro);
+    if(fields.has('ru'))note('RU',p.ru);
+    if(fields.has('m'))note('m',p.m);
+    if(fields.has('L1'))note('L1',p.L1);
+    if(definition.shape==='cone')note('L1',p.l);
+    if(fields.has('x1'))note('x1',p.x1);
+    if(p.material)details.push('Material '+p.material);
+    if(p.manufacturer)details.push('Hersteller '+p.manufacturer);
+    if(details.length)row.remarks=details.join(' · ');
+    return row;
+  }
+
+  function rows(objects,{framesFor}={}){
+    const result=new Map();
+    for(const part of objects){
+      if(!Smb.has(part.kind))continue;
+
+      const definition=Smb.definitions[part.kind];
+      const values=fabricationRow(part,definition,framesFor);
+      const key=JSON.stringify([
+        part.kind,definition.fields.map(([field])=>part.p[field]),part.p.material,part.p.manufacturer,values
+      ]);
+      let row=result.get(key);
+      if(!row){
+        row={...values,pos:String(result.size+1).padStart(2,'0'),quantity:0,partIds:[]};
+        result.set(key,row);
+      }
+      row.quantity++;
+      row.partIds.push(part.id);
+    }
+    const list=[...result.values()];
+    for(const row of list){
+      const positions='CAD-Pos. '+row.partIds.join(', ');
+      row.remarks=row.remarks?positions+' · '+row.remarks:positions;
+      if(row.remark)row.remarks+='\n'+row.remark;
+    }
+    return list;
+  }
+
+  return Object.freeze({columns,rows,format,normalizeSpecification});
+});
+</script>
+<script id="duct-accessory-geometry-engine">
+/* Generic, parametric equipment housings with two open duct connections. */
+(function(root,factory){
+  const api=factory();
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  if(root)root.VentDuctAccessoryGeometry=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(){
+  'use strict';
+  const kinds={
+    regulatorRect:{shape:'rect',actuator:true},
+    regulatorRound:{shape:'round',actuator:true},
+    fireDamperRect:{shape:'rect',actuator:true},
+    silRect:{shape:'rect'},
+    silRound:{shape:'round'}
+  };
+  const has=kind=>Object.hasOwn(kinds,kind);
+
+  function validate(kind,p){
+    if(!has(kind)||!p)return 'Die Bauteilmaße fehlen.';
+    const dimensions=kinds[kind].shape==='round'?[p.dn,p.l]:[p.b,p.h,p.l];
+    return dimensions.every(value=>Number.isFinite(value)&&value>=1&&value<=1e9)?
+      '':'Anschlussmaße und Länge müssen zwischen 1 und 1.000.000.000 mm liegen.';
+  }
+
+  function profile(kind,p){
+    return kinds[kind].shape==='round'?{shape:'round',d:p.dn}:{shape:'rect',b:p.b,h:p.h};
+  }
+
+  function ports(kind,p){
+    const error=validate(kind,p);
+    if(error)throw Error(error);
+    const section=profile(kind,p);
+    return [
+      {...section,name:'Anschluss A',p:[0,0,0],n:[-1,0,0],up:[0,0,1]},
+      {...section,name:'Anschluss B',p:[p.l,0,0],n:[1,0,0],up:[0,0,1]}
+    ];
+  }
+
+  function mesh(kind,p){
+    const connections=ports(kind,p);
+    const round=connections[0].shape==='round';
+    const y=round?p.dn/2:p.b/2, z=round?p.dn/2:p.h/2;
+    const collar=p.l*.12;
+    const wall=Math.min(2,y*.2,z*.2);
+    const housing=Math.min(kinds[kind].actuator?12:40,y*.35,z*.35);
+    const faces=[],lines=[],faceColors=[];
+    const outline=ring=>lines.push([...ring,ring[0]]);
+    function ring(x,width,height){
+      if(!round)return [[x,-width,-height],[x,width,-height],[x,width,height],[x,-width,height]];
+      return Array.from({length:32},(_,i)=>{
+        const angle=i*Math.PI/16;
+        return [x,width*Math.cos(angle),height*Math.sin(angle)];
+      });
+    }
+    function bridge(a,b,color){
+      for(let i=0;i<a.length;i++){
+        const next=(i+1)%a.length;
+        faces.push([a[i],a[next],b[next],b[i]]);
+        faceColors.push(color);
+      }
+    }
+
+    const casing=[
+      ring(0,y,z),ring(0,y+wall,z+wall),
+      ring(collar,y+wall,z+wall),ring(collar,y+housing,z+housing),
+      ring(p.l-collar,y+housing,z+housing),ring(p.l-collar,y+wall,z+wall),
+      ring(p.l,y+wall,z+wall),ring(p.l,y,z)
+    ];
+    casing.forEach((section,i)=>bridge(section,casing[(i+1)%casing.length],i===3?'#aabed0':undefined));
+    casing.slice(1,-1).forEach(outline);
+    if(kinds[kind].actuator){
+      const size=Math.min(50,p.l*.28,y*.85,z*.85);
+      const middle=p.l/2,bottom=z+housing,top=bottom+size;
+      const frame=x=>[[x,-size,bottom],[x,size,bottom],[x,size,top],[x,-size,top]];
+      const a=frame(middle-size),b=frame(middle+size);
+      const color=kind==='fireDamperRect'?'#ad5e3a':'#456986';
+      bridge(a,b,color);
+      faces.push(a.slice().reverse(),b);
+      faceColors.push(color,color);
+      outline(a);outline(b);
+    }
+    return {faces,faceColors,lines,ports:connections};
+  }
+
+  return Object.freeze({has,validate,profile,ports,mesh});
+});
+</script>
+<script id="air-parts-engine">
+/* Parametric catalogue metadata for terminal outlets, ducts and accessories. */
+(function(root,factory){
+  let outlets=root&&root.VentOutletGeometry,flex=root&&root.VentFlexGeometry,corner=root&&root.VentCornerGeometry;
+  let accessory=root&&root.VentDuctAccessoryGeometry;
+  let weather=root&&root.VentWeatherGrilleGeometry,ahu=root&&root.VentAhuGeometry,smb=root&&root.VentSmbGeometry;
+  if(typeof module==='object'&&module.exports&&typeof require==='function'){
+    if(!outlets)outlets=require('./outlet_geometry.js');
+    if(!flex)flex=require('./flex_geometry.js');
+    if(!corner)corner=require('./corner_geometry.js');
+    if(!weather)weather=require('./weather_grille_geometry.js');
+    if(!ahu)ahu=require('./ahu_geometry.js');
+    if(!smb)smb=require('./smb_geometry.js');
+    if(!accessory)accessory=require('./duct_accessory_geometry.js');
+  }
+  const api=factory(outlets,flex,corner,weather,ahu,smb,accessory);
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  if(root)root.VentAirParts=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(Outlets,Flex,Corner,Weather,Ahu,Smb,Accessory){
+  'use strict';
+  const deviceKey='ahu';
+  const deviceName='Lüftungsgerät mit Kreuzstromwärmetauscher';
+  const heatExchangerNote='Die quadratische Grundfläche des Wärmetauschers richtet sich nach dem verfügbaren Platz in Länge und Breite. Seine Höhe folgt der Gehäusehöhe.';
+  const sideBySidePreset='sideBySide';
+  const sideBySideName=deviceName+' · Anschlüsse nebeneinander';
+  const splitPortHalves={outdoor:'left',exhaust:'right',supply:'right',extract:'left'};
+  const halfOptions=[
+    {value:'left',label:'Links'},{value:'right',label:'Rechts'},
+    {value:'absolute',label:'Gesamte Gehäuseseite'}
+  ];
+  const shapeOptions=[{value:'rect',label:'Rechteckig'},{value:'round',label:'Rund'}];
+  const selection=(key,label,options)=>({key,label,type:'select',options});
+  function airHandlingFields(split){
+    const sideOptions=Ahu.SIDES.map(({key,name})=>({value:key,label:name}));
+    const nominalDefaults=Ahu.defaults();
+    const lengthFields=split?
+      [['leftLength','Gehäuselänge links (mm)'],['rightLength','Gehäuselänge rechts (mm)']]:
+      [['l','Gehäuselänge L (mm)']];
+    const shell=[
+      ...lengthFields,['b','Gehäusebreite B (mm)'],['h','Gehäusehöhe H (mm)'],
+      selection('cover','Gehäuseansicht',[{value:'cutaway',label:'Schnittansicht mit Wärmetauscher'},{value:'closed',label:'Geschlossen'}])
+    ];
+    const ports=Ahu.PORT_ROLES.flatMap(({key,name})=>{
+      const shape=key+'Shape';
+      return [
+        selection(key+'Side','Gehäuseseite',sideOptions),
+        ...(split?[{...selection(key+'Half','Gehäusehälfte',halfOptions),defaultValue:'absolute',centerOffsets:[key+'U',key+'V']}]:[]),
+        selection(shape,'Anschlussform',shapeOptions),
+        {key:key+'Dn',label:'Durchmesser DN (mm)',type:'number',defaultValue:nominalDefaults[key+'Dn'],onlyWhen:{key:shape,value:'round'}},
+        {key:key+'B',label:'Breite B (mm)',type:'number',defaultValue:nominalDefaults[key+'B'],onlyWhen:{key:shape,value:'rect'}},
+        {key:key+'H',label:'Höhe H (mm)',type:'number',defaultValue:nominalDefaults[key+'H'],onlyWhen:{key:shape,value:'rect'}},
+        {key:key+'U',label:'Versatz U ab Flächenmitte (mm)',type:'number'},
+        {key:key+'V',label:'Versatz V ab Flächenmitte (mm)',type:'number'}
+      ].map(field=>({...field,group:name}));
+    });
+    return [...shell,...ports];
+  }
+  function weatherDefinition(weatherShape,system){
+    const round=weatherShape==='round';
+    return {
+      name:`Wetterschutzgitter ${round?'rund':'eckig'} · ${system}`,
+      group:'Wetterschutzgitter',
+      weatherShape,
+      defaults:{...(round?{dn:315}:{b:600,h:400}),l:55,slats:5,q:round?250:500,system},
+      fields:[...(round?[['dn','Anschluss-DN (mm)']]:[['b','Anschlussbreite B (mm)'],['h','Anschlusshöhe H (mm)']]),['l','Gittertiefe (mm)'],['slats','Lamellenanzahl (2–16)']],
+      note:'Das Gitter hat einen rückseitigen Luftanschluss. Breite und Höhe beziehungsweise DN sind die Anschlussmaße.'
+    };
+  }
+  function accessoryDefinition(name,section,length){
+    const fields='dn' in section?[['dn','Anschluss-DN (mm)']]:[
+      ['b','Anschlussbreite B (mm)'],['h','Anschlusshöhe H (mm)']
+    ];
+    return {
+      name,group:'Kanalzubehör',defaults:{...section,l:length},
+      fields:[...fields,['l','Baulänge L (mm)']],
+      note:'Parametrische Standardform mit zwei Anschlüssen. Bei konkreter Produktauswahl Maße und Druckverlust aus dem Datenblatt übernehmen.'
+    };
+  }
+  const definitions={
+    [deviceKey]:{
+      name:deviceName,group:'Geräte und Zubehör',
+      get defaults(){return Ahu.defaults();},
+      note:heatExchangerNote+' U und V beziehen sich auf die Flächenmitte der gewählten Gehäuseseite.'
+    },
+    plenum:{name:'Ausblaskasten',group:'Luftauslässe',defaults:{dn:250,b:600,h:450,l:350,neck:100,slats:7,direction:'down',outletDn:400,outletDesign:'square',q:600},fields:[{key:'direction',label:'Ausblasrichtung',type:'select',options:[{value:'front',label:'Nach vorne (Lamellen)'},{value:'down',label:'Nach unten (Drallauslass)'}]},['outletDn','Blendenmaß der Bodenöffnung (mm)'],{key:'outletDesign',label:'Form der Bodenöffnung',type:'select',options:[{value:'square',label:'Quadratisch'},{value:'round',label:'Rund'}]},['dn','Anschluss-DN (mm)'],['b','Kastenbreite B (mm)'],['h','Kastentiefe (Ausblasrichtung unten) (mm)'],['l','Höhe bei Ausblasrichtung unten / Gesamtlänge vorne (mm)'],['neck','Stutzenlänge (mm)'],['slats','Lamellenanzahl (Ausblasrichtung vorne)']],note:'Seitlicher Zuluftanschluss. Die Form und das Maß der Bodenöffnung entsprechen der Blende des direkt montierten Drallauslasses.'},
+    swirl:{name:'Drallauslass',group:'Luftauslässe',defaults:{dn:250,face:400,neck:80,vanes:12,design:'square',mount:'pipe',q:400},fields:[{key:'mount',label:'Montageart',type:'select',options:[{value:'pipe',label:'Mit Rohrstutzen'},{value:'direct',label:'Direkt am Ausblaskasten'}]},['dn','Anschluss-DN bei Rohrmontage (mm)'],['face','Blendenmaß / Außendurchmesser (mm)'],['neck','Stutzenlänge bei Rohrmontage (mm)'],['vanes','Anzahl Dralllamellen'],{key:'design',label:'Blendenform',type:'select',options:[{value:'square',label:'Quadratisch'},{value:'round',label:'Rund'}]}],note:'An der unteren Aufnahme wird die Direktmontage automatisch vorgeschlagen. Der Drallauslass hat eine feste Bauhöhe von '+Outlets.SWIRL_HEIGHT+' mm. Ein Rohrstutzen wird bei Rohrmontage separat zur Bauhöhe gerechnet.'},
+    disc:{name:'Tellerventil',group:'Luftauslässe',defaults:{dn:160,face:220,l:100,neck:60,gap:12,q:100},fields:[['dn','Anschluss-DN (mm)'],['face','Außendurchmesser (mm)'],['l','Gesamttiefe inkl. Stutzen (mm)'],['neck','Stutzenlänge (mm)'],['gap','Tellerabstand / Luftspalt (mm)']],note:'Runder Anschluss mit sichtbarem Ventilteller und einstellbarem Luftspalt. Die Spalteinstellung berechnet keinen Volumenstrom.'},
+    flex:{name:'Flexrohr',group:'Rundrohr',defaults:{dn:160,l:1200,angle:45,rib:40,ribDepth:4,q:250,material:'Aluminium'},fields:[['dn','Durchmesser DN (mm)'],['l','Länge entlang Mittellinie (mm)'],['angle','Biegewinkel (°)'],['rib','Rillenabstand (mm)'],['ribDepth','Rillenhöhe (mm)']],note:'0° ergibt ein gerades Flexrohr. Positive und negative Winkel biegen in entgegengesetzte Richtungen. Die Länge folgt der Mittellinie; beide Endanschlüsse haben den gewählten DN.'},
+    corner:{name:'Anschlussrahmen 20 / 30 / 40 mm',group:'Kanalverbindungen',get defaults(){return {flange:'20',screw:'M8',leg:100,thickness:Corner.FRAME_THICKNESS,q:0};},fields:[{key:'flange',label:'Rahmenprofilhöhe (mm)',type:'select',options:[{value:'20',label:'20 mm'},{value:'30',label:'30 mm'},{value:'40',label:'40 mm'}]},{key:'screw',label:'Rundloch im Eckwinkel',type:'select',options:[{value:'M8',label:'M8 · Bohrung Ø 9 mm'},{value:'M10',label:'M10 · Bohrung Ø 11 mm'}]},['leg','Schenkellänge Eckwinkel (mm)']],note:'Umlaufender Anschlussrahmen aus vier Profilen, fest am rechteckigen Kanalanschluss und mit offenem Luftquerschnitt. Vier integrierte Eckwinkel je Rahmen; M8 mit durchgehender Bohrung Ø 9 mm oder M10 mit Ø 11 mm. Die feste Materialdicke beträgt 5 mm. An einem verbundenen Kanalstoß liegen zwei Rahmen fluchtend gegeneinander.'},
+    weatherRoundSupply:weatherDefinition('round','Zuluft'),
+    weatherRoundExtract:weatherDefinition('round','Abluft'),
+    weatherRectSupply:weatherDefinition('rect','Zuluft'),
+    weatherRectExtract:weatherDefinition('rect','Abluft'),
+    regulatorRect:accessoryDefinition('Volumenstromregler rechteckig',{b:800,h:200},450),
+    regulatorRound:accessoryDefinition('Volumenstromregler rund',{dn:250},300),
+    fireDamperRect:accessoryDefinition('Brandschutzklappe rechteckig',{b:800,h:200},250),
+    silRect:accessoryDefinition('Schalldämpfer rechteckig',{b:800,h:200},800),
+    silRound:accessoryDefinition('Schalldämpfer rund',{dn:160},600),
+    ...Smb?.definitions
+  };
+  const accessoryPresets=[
+    {kind:'fireDamperRect',preset:'800x300',name:'Brandschutzklappe 800 × 300',dimensions:{b:800,h:300,l:790}},
+    {kind:'fireDamperRect',preset:'300x200',name:'Brandschutzklappe 300 × 200',dimensions:{b:300,h:200,l:786}},
+    {kind:'regulatorRect',preset:'800x200',name:'Volumenstromregler 800 × 200',dimensions:{b:800,h:200,l:400}},
+    {kind:'regulatorRect',preset:'200x200',name:'Volumenstromregler 200 × 200',dimensions:{b:200,h:200,l:399}},
+    {kind:'regulatorRound',preset:'dn250',name:'Volumenstromregler DN 250',dimensions:{dn:250,l:230}},
+    {kind:'regulatorRound',preset:'dn160',name:'Volumenstromregler DN 160',dimensions:{dn:160,l:230}},
+    {kind:'silRect',preset:'800x200',name:'Schalldämpfer 800 × 200',dimensions:{b:800,h:200,l:1500}},
+    {kind:'silRect',preset:'300x200',name:'Schalldämpfer 300 × 200',dimensions:{b:300,h:200,l:1500}},
+    {kind:'silRound',preset:'dn160',name:'Schalldämpfer DN 160',dimensions:{dn:160,l:1000}}
+  ];
+
+  const has=kind=>Object.prototype.hasOwnProperty.call(definitions,kind);
+  const isWeatherGrille=kind=>has(kind)&&Boolean(definitions[kind].weatherShape);
+  function definition(kind){if(!has(kind))throw Error('Unbekanntes Zusatzbauteil.');return definitions[kind];}
+  function engine(kind){
+    if(kind===deviceKey)return Ahu;
+    if(Smb?.has(kind))return Smb;
+    if(isWeatherGrille(kind))return Weather;
+    if(kind==='corner')return Corner;
+    if(Accessory?.has(kind))return Accessory;
+    return kind==='flex'?Flex:Outlets;
+  }
+  function validate(kind,p){if(!has(kind))return 'Unbekanntes Zusatzbauteil.';if(!engine(kind))return 'Die Zusatzbauteil-Geometrie ist nicht geladen.';return kind===deviceKey?Ahu.validate(p):engine(kind).validate(kind,p);}
+  function mesh(kind,p){const error=validate(kind,p);if(error)throw Error(error);return kind===deviceKey?Ahu.mesh(p):engine(kind).mesh(kind,p);}
+  function ports(kind,p){const error=validate(kind,p);if(error)throw Error(error);return kind===deviceKey?Ahu.ports(p):engine(kind).ports(kind,p);}
+  function parameters(kind,p){
+    if(kind!==deviceKey||!p||Ahu.isSplit(p))return p;
+    if(p.name!==sideBySideName){
+      // Older named and renamed projects still store offsets relative to the whole face.
+      const sameArrangement=Ahu.PORT_ROLES.every(({key},i)=>
+        p[key+'Side']===(i<2?'xMin':'xMax')&&p[key+'U']===(i%2===0?-330:330)&&p[key+'V']===0);
+      if(!sameArrangement)return p;
+    }
+    return {...p,leftLength:p.l,rightLength:p.l};
+  }
+  function fields(kind,p){
+    const descriptors=kind===deviceKey?airHandlingFields(Boolean(p&&Ahu.isSplit(parameters(kind,p)))):definition(kind).fields;
+    return descriptors.map(f=>Array.isArray(f)?{key:f[0],label:f[1],type:'number'}:
+      {...f,...(f.options?{options:f.options.map(o=>({...o}))}:{})});
+  }
+  function defaults(kind,preset){
+    const p={...definition(kind).defaults};
+    if(Smb?.has(kind))p.article=kind.slice(3);
+    if(preset&&Accessory?.has(kind)){
+      const variant=accessoryPresets.find(item=>item.kind===kind&&item.preset===preset);
+      if(variant)Object.assign(p,variant.dimensions);
+    }
+    if(kind===deviceKey&&preset===sideBySidePreset){
+      p.name=sideBySideName;
+      p.leftLength=p.rightLength=p.l;
+      for(const {key} of Ahu.PORT_ROLES){
+        p[key+'Half']=splitPortHalves[key];
+        p[key+'U']=p[key+'V']=0;
+      }
+    }
+    return p;
+  }
+  function profiles(kind,p){
+    if(Smb?.has(kind))return Smb.profiles(kind,p);
+    if(kind===deviceKey){
+      const [a,,,b]=Ahu.ports(p);
+      return {a,b};
+    }
+    if(Accessory?.has(kind)){
+      const a=Accessory.profile(kind,p);
+      return {a,b:{...a}};
+    }
+    const d=definition(kind);
+    let profile={shape:'round',d:p.dn};
+    if(kind==='corner')profile={shape:'rect',b:Number(p.flange),h:Number(p.flange)};
+    if(d.weatherShape==='rect')profile={shape:'rect',b:p.b,h:p.h};
+    return {a:profile,b:{...profile}};
+  }
+  function adaptDraft(kind,p){
+    if(kind==='plenum'){p.b=Math.max(p.b,p.dn*1.35);p.h=Math.max(p.h,p.dn*1.35);if(p.direction==='down')p.l=Math.max(p.l,p.dn*1.2);}
+    if(kind==='swirl'&&p.mount!=='direct'||kind==='disc')p.face=Math.max(p.face,p.dn*1.4);
+    return p;
+  }
+  function size(kind,p){
+    if(Smb?.has(kind))return Smb.size(kind,p);
+    const f=n=>Number(n).toLocaleString('de-DE',{maximumFractionDigits:2});
+    if(kind===deviceKey){
+      const sections=Ahu.ports(p).map(port=>port.name+' '+(port.shape==='round'?'DN '+f(port.d):f(port.b)+' × '+f(port.h))).join(', ');
+      const config=parameters(kind,p);
+      if(Ahu.isSplit(config)){
+        const {left,right}=Ahu.housingLengths(config);
+        return 'L links '+f(left)+' mm / L rechts '+f(right)+' mm / B × H '+f(p.b)+' × '+f(p.h)+' mm / '+sections;
+      }
+      return f(p.l)+' × '+f(p.b)+' × '+f(p.h)+' mm / '+sections;
+    }
+    if(kind==='plenum')return f(p.b)+' × '+f(p.h)+' × '+f(p.l)+' / DN '+f(p.dn)+' / Stutzen '+f(p.neck)+(p.direction==='down'?' / Bodenöffnung '+(p.outletDesign==='round'?'Ø '+f(p.outletDn):f(p.outletDn)+' × '+f(p.outletDn)):' / '+p.slats+' Lamellen');
+    if(kind==='swirl')return ((p.design??'square')==='square'?'Blende '+f(p.face)+' × '+f(p.face):'Blende Ø '+f(p.face))+ (p.mount==='direct'?' / Direktmontage':' / DN '+f(p.dn)+' / Stutzen '+f(p.neck))+' / Bauhöhe '+f(Outlets.SWIRL_HEIGHT)+' mm / '+p.vanes+' Lamellen';
+    if(kind==='disc')return 'Ø '+f(p.face)+' / DN '+f(p.dn)+' / Tiefe '+f(p.l)+' / Stutzen '+f(p.neck)+' / Spalt '+f(p.gap);
+    if(kind==='corner')return 'Profilhöhe '+p.flange+' mm / '+p.screw+' / Loch Ø '+Corner.hole(p)+' / Schenkel '+f(p.leg)+' / Dicke '+f(Corner.FRAME_THICKNESS)+' mm';
+    if(isWeatherGrille(kind)){
+      const nominal=definition(kind).weatherShape==='round'?'DN '+f(p.dn):f(p.b)+' × '+f(p.h)+' mm';
+      return nominal+' / Tiefe '+f(p.l)+' mm / '+f(p.slats)+' Lamellen';
+    }
+    if(Accessory?.has(kind)){
+      const nominal=Accessory.profile(kind,p);
+      const section=nominal.shape==='round'?'DN '+f(nominal.d):f(nominal.b)+' × '+f(nominal.h)+' mm';
+      return section+' / L '+f(p.l)+' mm';
+    }
+    return 'DN '+f(p.dn)+' / L '+f(p.l)+' / '+f(p.angle)+'° / Rillen '+f(p.rib)+' × '+f(p.ribDepth);
+  }
+  const entries=Object.entries(definitions).flatMap(([kind,{name,group}])=>{
+    const entry={kind,name,group};
+    if(kind===deviceKey)return [entry,{kind,name:sideBySideName,group,preset:sideBySidePreset}];
+    const variants=accessoryPresets.filter(item=>item.kind===kind)
+      .map(({name,preset})=>({kind,name,group,preset}));
+    return [entry,...variants];
+  });
+  function note(kind,p){
+    const base=definition(kind).note;
+    if(kind===deviceKey&&p&&Ahu.isSplit(parameters(kind,p))){
+      return 'Links und rechts gelten beim Blick von Stirnseite X− in Richtung Geräteende X+. U und V verschieben den Anschluss von der Mitte der gewählten Hälfte. „Gesamte Gehäuseseite“ verwendet die Mitte der ganzen Seite. An den Längsseiten gibt die Seite die Hälfte vor. '+heatExchangerNote;
+    }
+    return base;
+  }
+  return Object.freeze({swirlHeight:Outlets.SWIRL_HEIGHT,has,isWeatherGrille,validate,mesh,ports,parameters,fields,defaults,profiles,adaptDraft,size,kinds:Object.freeze(Object.keys(definitions)),entries:Object.freeze(entries.map(Object.freeze)),note});
+});
+</script>
+<script id="depth-renderer-engine">
+/* VentCAD: depth-tested opaque and translucent faces over the Canvas2D view.
+ * Input coordinates are [screen x, screen y, depth]; larger depth is nearer.
+ * The private WebGL canvas is transparent. Picking and overlays stay in the app.
+ * An optional geometryKey is the unchanged local face in the same point order.
+ */
+(function(root,factory){
+  const api=factory(root);
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  if(root)root.VentDepthRenderer=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(root){
+  'use strict';
+  const EPS=64*Number.EPSILON;
+  const MAX_FACE_POINTS=4096,MAX_INPUT_POINTS=2000000,MAX_FACES=200000;
+  const MAX_TRIANGLES=1000000,MAX_CHECKS=2000000;
+  const MAX_GL_PIXELS=8294400,INTERACTIVE_GL_PIXELS=1600000,INTERACTIVE_SOFTWARE_PIXELS=430000;
+  const MAX_SOFTWARE_PIXELS=1000000,MAX_SOFTWARE_DIMENSION=8192,MAX_RASTER_VISITS=32000000;
+  const VERTEX_BYTES=16,BATCH_VERTICES=3*65536;
+  const TRIANGLE=[0,1,2],QUAD_FAN=[0,1,2,0,2,3];
+  let renderer=null,unavailable=false,unavailableReason='WebGL ist nicht verfügbar.';
+  let software=null;
+  let lastStatus={mode:'canvas',reason:'Noch nicht gezeichnet.'};
+  const colors=new Map(),faceTopology=new WeakMap();
+  const fail=message=>{throw Error(message);};
+  function fallback(reason){lastStatus={mode:'canvas',reason:String(reason).replace(/\s+/g,' ').slice(0,400)};return false;}
+  function status(){return {...lastStatus};}
+  function glError(code){return 'WebGL-Fehler 0x'+Number(code).toString(16);}
+  const cross2=(a,b,c)=>(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+  const same3=(a,b)=>a[0]===b[0]&&a[1]===b[1]&&a[2]===b[2];
+  function tick(budget){if(++budget.used>MAX_CHECKS)fail('Die Flächentriangulation ist zu aufwendig.');}
+  function validPoints(points){
+    if(!Array.isArray(points)||points.length<3||points.length>MAX_FACE_POINTS)fail('Ungültige Anzahl von Flächeneckpunkten.');
+    for(const p of points)if(!Array.isArray(p)||p.length<3||!Number.isFinite(p[0])||!Number.isFinite(p[1])||!Number.isFinite(p[2]))fail('Eine Fläche enthält ungültige Koordinaten.');
+  }
+  function between(a,b,c){
+    return b[0]>=Math.min(a[0],c[0])-EPS&&b[0]<=Math.max(a[0],c[0])+EPS&&b[1]>=Math.min(a[1],c[1])-EPS&&b[1]<=Math.max(a[1],c[1])+EPS;
+  }
+  function intersects(a,b,c,d){
+    if(Math.max(a[0],b[0])<Math.min(c[0],d[0])-EPS||Math.max(c[0],d[0])<Math.min(a[0],b[0])-EPS||Math.max(a[1],b[1])<Math.min(c[1],d[1])-EPS||Math.max(c[1],d[1])<Math.min(a[1],b[1])-EPS)return false;
+    const abC=cross2(a,b,c),abD=cross2(a,b,d),cdA=cross2(c,d,a),cdB=cross2(c,d,b);
+    if(((abC>EPS&&abD<-EPS)||(abC<-EPS&&abD>EPS))&&((cdA>EPS&&cdB<-EPS)||(cdA<-EPS&&cdB>EPS)))return true;
+    return Math.abs(abC)<=EPS&&between(a,c,b)||Math.abs(abD)<=EPS&&between(a,d,b)||Math.abs(cdA)<=EPS&&between(c,a,d)||Math.abs(cdB)<=EPS&&between(c,b,d);
+  }
+  function collinear3(points,a,b,c,scale){
+    const u=points[b].map((v,i)=>(v-points[a][i])/scale),v=points[c].map((x,i)=>(x-points[a][i])/scale);
+    const length=Math.hypot(...u)*Math.hypot(...v);
+    if(!length)return true;
+    return Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])<=EPS*length;
+  }
+  function triangulateFace(points,budget,checked){
+    if(!checked)validPoints(points);
+    if(points.length===3)return [0,1,2];
+    const ids=[];
+    for(let i=0;i<points.length;i++)if(!ids.length||!same3(points[i],points[ids[ids.length-1]]))ids.push(i);
+    if(ids.length>1&&same3(points[ids[0]],points[ids[ids.length-1]]))ids.pop();
+    if(ids.length<3)return [];
+    if(ids.length===3)return ids;
+    const origin=points[ids[0]],span=[0,0,0],normal=[0,0,0];
+    for(const i of ids)for(let k=0;k<3;k++)span[k]=Math.max(span[k],Math.abs(points[i][k]-origin[k]));
+    const scale=Math.max(...span);
+    if(!Number.isFinite(scale))fail('Die Flächenkoordinaten sind zu groß.');
+    if(!scale)return [];
+    for(let i=0;i<ids.length;i++){
+      const a=points[ids[i]],b=points[ids[(i+1)%ids.length]];
+      const u=a.map((v,k)=>(v-origin[k])/scale),v=b.map((x,k)=>(x-origin[k])/scale);
+      normal[0]+=u[1]*v[2]-u[2]*v[1];normal[1]+=u[2]*v[0]-u[0]*v[2];normal[2]+=u[0]*v[1]-u[1]*v[0];
+    }
+    let drop=0;
+    if(Math.abs(normal[1])>Math.abs(normal[drop]))drop=1;
+    if(Math.abs(normal[2])>Math.abs(normal[drop]))drop=2;
+    // Choose a nondegenerate coordinate-plane projection, including edge-on faces.
+    if(!normal[drop]){
+      let noncollinear=false;
+      for(let i=2;i<ids.length;i++)if(!collinear3(points,ids[0],ids[1],ids[i],scale)){noncollinear=true;break;}
+      if(noncollinear)fail('Eine Fläche hat eine ungültige oder sich überschneidende Kontur.');
+      return [];
+    }
+    const axes=[0,1,2].filter(k=>k!==drop);
+    if(!span[axes[0]]||!span[axes[1]])return [];
+    const q=points.map(p=>axes.map(k=>(p[k]-origin[k])/span[k]));
+    // Remove only truly collinear 3D points; a nonplanar corner is preserved.
+    let changed=true;
+    while(changed&&ids.length>3){
+      changed=false;
+      for(let i=0;i<ids.length;i++){
+        tick(budget);
+        const a=ids[(i+ids.length-1)%ids.length],b=ids[i],c=ids[(i+1)%ids.length];
+        if(Math.abs(cross2(q[a],q[b],q[c]))<=EPS&&between(q[a],q[b],q[c])&&collinear3(points,a,b,c,scale)){ids.splice(i,1);changed=true;break;}
+      }
+    }
+    let area=0;
+    for(let i=0;i<ids.length;i++){const a=q[ids[i]],b=q[ids[(i+1)%ids.length]];area+=a[0]*b[1]-a[1]*b[0];}
+    if(Math.abs(area)<=EPS)fail('Eine Fläche lässt sich nicht zuverlässig triangulieren.');
+    const winding=area>0?1:-1;
+    // A fan must not fill a self-intersection or a concave notch.
+    for(let i=0;i<ids.length;i++)for(let j=i+1;j<ids.length;j++){
+      if(j===i+1||i===0&&j===ids.length-1)continue;
+      tick(budget);
+      if(intersects(q[ids[i]],q[ids[(i+1)%ids.length]],q[ids[j]],q[ids[(j+1)%ids.length]]))fail('Eine Fläche enthält sich überschneidende Kanten.');
+    }
+    let convex=true;
+    for(let i=0;i<ids.length;i++)if(winding*cross2(q[ids[(i+ids.length-1)%ids.length]],q[ids[i]],q[ids[(i+1)%ids.length]])<-EPS){convex=false;break;}
+    const result=[];
+    if(convex){for(let i=1;i<ids.length-1;i++)result.push(ids[0],ids[i],ids[i+1]);return result;}
+    const left=ids.slice();
+    while(left.length>3){
+      let clipped=false;
+      for(let i=0;i<left.length;i++){
+        tick(budget);
+        const a=left[(i+left.length-1)%left.length],b=left[i],c=left[(i+1)%left.length];
+        const turn=winding*cross2(q[a],q[b],q[c]);
+        if(turn<=EPS){
+          if(Math.abs(turn)<=EPS&&between(q[a],q[b],q[c])&&collinear3(points,a,b,c,scale)){left.splice(i,1);clipped=true;break;}
+          continue;
+        }
+        let occupied=false;
+        for(const v of left){
+          if(v===a||v===b||v===c)continue;
+          tick(budget);
+          if(winding*cross2(q[a],q[b],q[v])>=-EPS&&winding*cross2(q[b],q[c],q[v])>=-EPS&&winding*cross2(q[c],q[a],q[v])>=-EPS){occupied=true;break;}
+        }
+        if(!occupied){result.push(a,b,c);left.splice(i,1);clipped=true;break;}
+      }
+      if(!clipped)fail('Eine konkave Fläche lässt sich nicht zuverlässig triangulieren.');
+    }
+    if(left.length===3)result.push(left[0],left[1],left[2]);
+    return result;
+  }
+  function triangulate(points){return triangulateFace(points,{used:0},false);}
+  function isPlanar(points){
+    const [ox,oy,oz]=points[0];
+    let span=0,axis,sameX=true,sameY=true,sameZ=true;
+    for(const point of points){
+      const [x,y,z]=point;
+      sameX&&=x===ox;sameY&&=y===oy;sameZ&&=z===oz;
+      const length=Math.max(Math.abs(x-ox),Math.abs(y-oy),Math.abs(z-oz));
+      if(length>span){span=length;axis=point;}
+    }
+    if(sameX||sameY||sameZ)return true;
+    if(!axis||!Number.isFinite(span))return false;
+    const ax=(axis[0]-ox)/span,ay=(axis[1]-oy)/span,az=(axis[2]-oz)/span;
+    let length=0,nx=0,ny=0,nz=0;
+    for(const [x,y,z] of points){
+      const dx=(x-ox)/span,dy=(y-oy)/span,dz=(z-oz)/span;
+      const tx=ay*dz-az*dy,ty=az*dx-ax*dz,tz=ax*dy-ay*dx;
+      const magnitude=Math.hypot(tx,ty,tz);
+      if(magnitude>length){length=magnitude;nx=tx;ny=ty;nz=tz;}
+    }
+    if(length<=EPS)return false;
+    const tolerance=length*1e-10;
+    return points.every(([x,y,z])=>
+      Math.abs((x-ox)/span*nx+(y-oy)/span*ny+(z-oz)/span*nz)<=tolerance);
+  }
+  function faceIndices(points,local,budget){
+    if(points.length===3)return TRIANGLE;
+    if(Array.isArray(local)&&local.length===points.length){
+      let topology=faceTopology.get(local);
+      if(topology===undefined){
+        topology=null;
+        // A warped or ambiguous face still follows the current view, since its
+        // dominant coordinate plane can change when the scene rotates.
+        try{
+          validPoints(local);
+          if(isPlanar(local)){
+            topology=triangulateFace(local,budget,true);
+            if(topology.length===6&&topology.every((index,i)=>index===QUAD_FAN[i]))topology=QUAD_FAN;
+          }
+        }catch(_){}
+        faceTopology.set(local,topology);
+      }
+      if(topology)return topology;
+    }
+    return triangulateFace(points,budget,true);
+  }
+  function rgb(value){
+    if(colors.has(value))return colors.get(value);
+    if(typeof value!=='string')fail('Eine Flächenfarbe fehlt.');
+    const match=/^rgb\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)$/i.exec(value);
+    if(!match)fail('Ungültige Flächenfarbe.');
+    const color=match.slice(1).map(Number);
+    if(!color.every(n=>Number.isFinite(n)&&n>=0&&n<=255))fail('Ungültige Flächenfarbe.');
+    if(colors.size>=512)colors.clear();
+    colors.set(value,color);return color;
+  }
+  function shader(gl,type,source){
+    const s=gl.createShader(type);
+    if(!s)fail('Der Grafik-Shader konnte nicht angelegt werden.');
+    gl.shaderSource(s,source);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)){const detail=gl.getShaderInfoLog(s)||'';gl.deleteShader(s);fail('Der Grafik-Shader konnte nicht übersetzt werden: '+detail);}
+    return s;
+  }
+  function initialize(state){
+    const gl=state.gl;
+    let vertex=null,fragment=null,program=null,buffer=null;
+    try{
+      vertex=shader(gl,gl.VERTEX_SHADER,'attribute vec3 a_position; attribute vec4 a_color; varying lowp vec4 v_color; void main(){gl_Position=vec4(a_position,1.0);v_color=a_color;}');
+      fragment=shader(gl,gl.FRAGMENT_SHADER,'precision mediump float; varying lowp vec4 v_color; void main(){gl_FragColor=vec4(v_color.rgb*v_color.a,v_color.a);}');
+      program=gl.createProgram();if(!program)fail('Das Grafikprogramm konnte nicht angelegt werden.');
+      gl.attachShader(program,vertex);gl.attachShader(program,fragment);gl.linkProgram(program);
+      if(!gl.getProgramParameter(program,gl.LINK_STATUS))fail('Das Grafikprogramm konnte nicht verbunden werden: '+(gl.getProgramInfoLog(program)||''));
+      buffer=gl.createBuffer();if(!buffer)fail('Der Grafikpuffer konnte nicht angelegt werden.');
+      const position=gl.getAttribLocation(program,'a_position'),color=gl.getAttribLocation(program,'a_color');
+      if(position<0||color<0)fail('Das Grafikprogramm enthält keine gültigen Attribute.');
+      state.program=program;state.buffer=buffer;state.position=position;state.color=color;state.capacity=0;
+      state.maxSize=gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);state.maxViewport=gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+      gl.useProgram(program);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+      gl.enableVertexAttribArray(position);gl.enableVertexAttribArray(color);
+      gl.vertexAttribPointer(position,3,gl.FLOAT,false,VERTEX_BYTES,0);
+      gl.vertexAttribPointer(color,4,gl.UNSIGNED_BYTE,true,VERTEX_BYTES,12);
+      gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.depthMask(true);
+      gl.disable(gl.CULL_FACE);gl.disable(gl.BLEND);gl.disable(gl.SCISSOR_TEST);
+      gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+      gl.colorMask(true,true,true,true);gl.clearColor(0,0,0,0);gl.clearDepth(1);
+      const error=gl.getError();if(error!==gl.NO_ERROR)fail('Initialisierung: '+glError(error));
+      state.ready=true;
+    }catch(error){if(buffer)gl.deleteBuffer(buffer);if(program)gl.deleteProgram(program);state.ready=false;throw error;}
+    finally{if(vertex)gl.deleteShader(vertex);if(fragment)gl.deleteShader(fragment);}
+  }
+  function getRenderer(){
+    if(unavailable)fail(unavailableReason);
+    if(renderer){
+      if(renderer.lost||renderer.gl.isContextLost())fail('Der WebGL-Kontext ist verloren gegangen.');
+      if(!renderer.ready)initialize(renderer);
+      return renderer;
+    }
+    let canvas=null;
+    if(root&&root.document&&typeof root.document.createElement==='function')canvas=root.document.createElement('canvas');
+    else if(root&&typeof root.OffscreenCanvas==='function')canvas=new root.OffscreenCanvas(1,1);
+    if(!canvas||typeof canvas.getContext!=='function'){unavailable=true;unavailableReason='Kein Canvas für WebGL verfügbar.';fail(unavailableReason);}
+    const attributes={alpha:true,antialias:true,depth:true,stencil:false,premultipliedAlpha:true,preserveDrawingBuffer:false};
+    let creationReason='';
+    if(typeof canvas.addEventListener==='function')canvas.addEventListener('webglcontextcreationerror',event=>{creationReason=event.statusMessage||'';});
+    const gl=canvas.getContext('webgl',attributes)||canvas.getContext('experimental-webgl',attributes);
+    if(!gl){unavailable=true;unavailableReason='WebGL-Kontext konnte nicht angelegt werden'+(creationReason?': '+creationReason:'.');fail(unavailableReason);}
+    const state={canvas,gl,ready:false,lost:false,capacity:0,vertices:null,bytes:null};
+    if(typeof canvas.addEventListener==='function'){
+      canvas.addEventListener('webglcontextlost',event=>{event.preventDefault();state.lost=true;state.ready=false;});
+      canvas.addEventListener('webglcontextrestored',()=>{state.lost=false;state.ready=false;});
+    }
+    renderer=state;initialize(state);return state;
+  }
+  function getSoftware(width,height){
+    if(!software){
+      let canvas=null;
+      if(root&&root.document&&typeof root.document.createElement==='function')canvas=root.document.createElement('canvas');
+      else if(root&&typeof root.OffscreenCanvas==='function')canvas=new root.OffscreenCanvas(1,1);
+      if(!canvas)fail('Kein Canvas für den Software-Tiefenpuffer verfügbar.');
+      const ctx=canvas.getContext('2d',{alpha:true});
+      if(!ctx)fail('Der Software-Tiefenpuffer benötigt einen Canvas2D-Kontext.');
+      software={canvas,ctx,width:0,height:0,image:null,depth:null};
+    }
+    if(software.width!==width||software.height!==height){
+      software.canvas.width=width;software.canvas.height=height;
+      software.image=software.ctx.createImageData(width,height);
+      software.depth=new Float64Array(width*height);
+      software.width=width;software.height=height;
+    }
+    return software;
+  }
+  function normalizedDepth(value,middle,range){return range?(value/2-middle/2)/range*2:0;}
+  function includesSharedEdge(fromX,fromY,toX,toY){
+    return fromY<toY||fromY===toY&&fromX>toX;
+  }
+  function rasterSize(width,height,dpr,maxPixels,maxWidth,maxHeight){
+    const ratio=Math.min(dpr,Math.sqrt(maxPixels/width/height),maxWidth/width,maxHeight/height);
+    return [Math.max(1,Math.floor(width*ratio)),Math.max(1,Math.floor(height*ratio))];
+  }
+  function renderSoftware(ctx,prepared,width,height,dpr,middle,range,interactive){
+    const maxPixels=interactive?INTERACTIVE_SOFTWARE_PIXELS:MAX_SOFTWARE_PIXELS;
+    const [rasterWidth,rasterHeight]=rasterSize(width,height,Math.min(1,dpr),maxPixels,MAX_SOFTWARE_DIMENSION,MAX_SOFTWARE_DIMENSION);
+    const state=getSoftware(rasterWidth,rasterHeight),rgba=state.image.data,depth=state.depth;
+    rgba.fill(0);depth.fill(-Infinity);
+    const sx=rasterWidth/width,sy=rasterHeight/height;
+    let visits=0;
+    for(const item of prepared){
+      const [red,green,blue]=item.color;
+      const {indices,points,alpha}=item,opaque=alpha===1;
+      for(let triangle=0;triangle<indices.length;triangle+=3){
+        const a=points[indices[triangle]],b=points[indices[triangle+1]],c=points[indices[triangle+2]];
+        const ax=a[0]*sx,ay=a[1]*sy,az=normalizedDepth(a[2],middle,range);
+        let bx=b[0]*sx,by=b[1]*sy,bz=normalizedDepth(b[2],middle,range),cx=c[0]*sx,cy=c[1]*sy,cz=normalizedDepth(c[2],middle,range);
+        if(![ax,ay,az,bx,by,bz,cx,cy,cz].every(Number.isFinite))fail('Ein Software-Rasterdreieck enthält ungültige Koordinaten.');
+        let area=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
+        if(!Number.isFinite(area))fail('Ein Software-Rasterdreieck ist numerisch zu groß.');
+        if(Math.abs(area)<1e-12)continue;
+        // Reverse only the local raster order, never the source geometry.
+        if(area<0){const tx=bx,ty=by,tz=bz;bx=cx;by=cy;bz=cz;cx=tx;cy=ty;cz=tz;area=-area;}
+        const x0=Math.max(0,Math.ceil(Math.min(ax,bx,cx)-0.5)),x1=Math.min(rasterWidth-1,Math.floor(Math.max(ax,bx,cx)-0.5));
+        const y0=Math.max(0,Math.ceil(Math.min(ay,by,cy)-0.5)),y1=Math.min(rasterHeight-1,Math.floor(Math.max(ay,by,cy)-0.5));
+        if(x0>x1||y0>y1)continue;
+        visits+=(x1-x0+1)*(y1-y0+1);
+        if(visits>MAX_RASTER_VISITS)fail('Die Software-Tiefendarstellung überschreitet das Rasterarbeitslimit.');
+        const dx0=by-cy,dy0=cx-bx,dx1=cy-ay,dy1=ax-cx,dx2=ay-by,dy2=bx-ax;
+        const px=x0+0.5,py=y0+0.5;
+        let edge0=(cx-bx)*(py-by)-(cy-by)*(px-bx);
+        let edge1=(ax-cx)*(py-cy)-(ay-cy)*(px-cx);
+        let edge2=(bx-ax)*(py-ay)-(by-ay)*(px-ax);
+        let rowDepth=(edge0*az+edge1*bz+edge2*cz)/area;
+        const depthDx=(dx0*az+dx1*bz+dx2*cz)/area,depthDy=(dy0*az+dy1*bz+dy2*cz)/area;
+        const endX=depthDx*(x1-x0),endY=depthDy*(y1-y0);
+        if(![edge0,edge1,edge2,depthDx,depthDy,rowDepth,rowDepth+endX,rowDepth+endY,rowDepth+endX+endY].every(Number.isFinite))fail('Ein Software-Rasterdreieck lässt sich nicht stabil interpolieren.');
+        const tolerance=1e-10*Math.max(1,area);
+        const edgeInclusive0=includesSharedEdge(bx,by,cx,cy),edgeInclusive1=includesSharedEdge(cx,cy,ax,ay),edgeInclusive2=includesSharedEdge(ax,ay,bx,by);
+        for(let y=y0;y<=y1;y++){
+          let e0=edge0,e1=edge1,e2=edge2,z=rowDepth,index=y*rasterWidth+x0;
+          for(let x=x0;x<=x1;x++,index++,e0+=dx0,e1+=dx1,e2+=dx2,z+=depthDx){
+            if(z<depth[index])continue;
+            const inside=opaque?e0>=-tolerance&&e1>=-tolerance&&e2>=-tolerance:
+              (e0>tolerance||e0>=-tolerance&&edgeInclusive0)&&
+              (e1>tolerance||e1>=-tolerance&&edgeInclusive1)&&
+              (e2>tolerance||e2>=-tolerance&&edgeInclusive2);
+            if(!inside)continue;
+            const pixel=index*4;
+            if(opaque){
+              depth[index]=z;
+              rgba[pixel]=red;rgba[pixel+1]=green;rgba[pixel+2]=blue;rgba[pixel+3]=255;
+            }else{
+              const remaining=rgba[pixel+3]/255*(1-alpha),combined=alpha+remaining;
+              rgba[pixel]=(red*alpha+rgba[pixel]*remaining)/combined;
+              rgba[pixel+1]=(green*alpha+rgba[pixel+1]*remaining)/combined;
+              rgba[pixel+2]=(blue*alpha+rgba[pixel+2]*remaining)/combined;
+              rgba[pixel+3]=combined*255;
+            }
+          }
+          edge0+=dy0;edge1+=dy1;edge2+=dy2;rowDepth+=depthDy;
+        }
+      }
+    }
+    // Commit only a fully rasterized frame. An error leaves the target untouched.
+    state.ctx.putImageData(state.image,0,0);
+    ctx.drawImage(state.canvas,0,0,width,height);
+  }
+  function renderGL(ctx,state,prepared,indexCount,width,height,dpr,middle,range,interactive){
+    const gl=state.gl;
+    const [pixelWidth,pixelHeight]=rasterSize(width,height,dpr,interactive?INTERACTIVE_GL_PIXELS:MAX_GL_PIXELS,
+      Math.min(state.maxSize,state.maxViewport[0]),Math.min(state.maxSize,state.maxViewport[1]));
+    if(state.canvas.width!==pixelWidth||state.canvas.height!==pixelHeight){state.canvas.width=pixelWidth;state.canvas.height=pixelHeight;}
+    gl.viewport(0,0,pixelWidth,pixelHeight);
+    gl.useProgram(state.program);gl.bindBuffer(gl.ARRAY_BUFFER,state.buffer);
+    const batchSize=Math.min(indexCount,BATCH_VERTICES);
+    if(batchSize>state.capacity){
+      let capacity=Math.max(384,state.capacity);
+      while(capacity<batchSize)capacity*=2;
+      const data=new ArrayBuffer(capacity*VERTEX_BYTES);
+      gl.bufferData(gl.ARRAY_BUFFER,data.byteLength,gl.DYNAMIC_DRAW);
+      state.vertices=new Float32Array(data);state.bytes=new Uint8ClampedArray(data);state.capacity=capacity;
+    }
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+    let count=0,translucent=false;
+    function flush(){
+      if(!count)return;
+      const length=count*VERTEX_BYTES;
+      gl.bufferSubData(gl.ARRAY_BUFFER,0,new Uint8Array(state.bytes.buffer,0,length));
+      gl.drawArrays(gl.TRIANGLES,0,count);
+      count=0;
+    }
+    const maxFloat=3.402823466e38;
+    try{
+      for(const {points,indices,color,alpha} of prepared){
+        if(!translucent&&alpha<1){
+          flush();translucent=true;
+          gl.enable(gl.BLEND);gl.depthMask(false);
+        }
+        const [red,green,blue]=color,opacity=alpha*255;
+        for(const index of indices){
+          const point=points[index];
+          const x=point[0]/width*2-1,y=1-point[1]/height*2,z=-normalizedDepth(point[2],middle,range)*0.999999;
+          if(!(Math.abs(x)<=maxFloat&&Math.abs(y)<=maxFloat&&Math.abs(z)<=maxFloat))fail('Koordinate außerhalb des GPU-Zahlenbereichs.');
+          const vertex=count*4,paint=count*VERTEX_BYTES+12;
+          state.vertices[vertex]=x;state.vertices[vertex+1]=y;state.vertices[vertex+2]=z;
+          state.bytes[paint]=red;state.bytes[paint+1]=green;state.bytes[paint+2]=blue;state.bytes[paint+3]=opacity;
+          if(++count===batchSize)flush();
+        }
+      }
+      flush();
+    }finally{
+      if(translucent){gl.depthMask(true);gl.disable(gl.BLEND);}
+    }
+    if(gl.isContextLost())fail('Der Kontext ist verloren gegangen.');
+    const error=gl.getError();if(error!==gl.NO_ERROR)fail(glError(error));
+    // The target already has its DPR transform; use logical CSS dimensions.
+    ctx.drawImage(state.canvas,0,0,width,height);
+  }
+  function draw(ctx,polys,options){
+    let stage='Eingabe',webglReason='',currentPolygon;
+    try{
+      const {width,height,dpr=1,interactive=false}=options??{};
+      if(!ctx||typeof ctx.drawImage!=='function')return fallback('Eingabe: Canvas2D-Ziel fehlt.');
+      if(![width,height,dpr].every(n=>Number.isFinite(n)&&n>0))return fallback('Eingabe: Ungültige Breite, Höhe oder Pixeldichte.');
+      if(!Array.isArray(polys)||polys.length>MAX_FACES)return fallback('Eingabe: Ungültige oder zu große Flächenliste.');
+      const opaque=[],translucent=[],budget={used:0};
+      let pointCount=0,indexCount=0,minDepth=Infinity,maxDepth=-Infinity;
+      stage='Triangulation';
+      for(const polygon of polys){
+        currentPolygon=polygon;
+        if(!polygon)fail('Eine Fläche fehlt.');
+        const alpha=polygon.alpha??1;
+        if(!Number.isFinite(alpha)||alpha<0||alpha>1)fail('Ungültige Deckkraft einer Fläche.');
+        if(alpha===0)continue;
+        const points=polygon.p;
+        if(!Array.isArray(points)||points.length<3||points.length>MAX_FACE_POINTS)fail('Ungültige Anzahl von Flächeneckpunkten.');
+        pointCount+=points.length;
+        if(pointCount>MAX_INPUT_POINTS)fail('Zu viele Flächeneckpunkte für die Tiefendarstellung.');
+        let minX=Infinity,minY=Infinity,minZ=Infinity,maxX=-Infinity,maxY=-Infinity,maxZ=-Infinity;
+        for(const p of points){
+          if(!Array.isArray(p)||p.length<3||!Number.isFinite(p[0])||!Number.isFinite(p[1])||!Number.isFinite(p[2]))fail('Eine Fläche enthält ungültige Koordinaten.');
+          minX=Math.min(minX,p[0]);maxX=Math.max(maxX,p[0]);minY=Math.min(minY,p[1]);maxY=Math.max(maxY,p[1]);
+          minZ=Math.min(minZ,p[2]);maxZ=Math.max(maxZ,p[2]);
+        }
+        // Off-screen faces cannot hide a visible pixel and need no depth range.
+        if(maxX<0||minX>width||maxY<0||minY>height)continue;
+        const indices=faceIndices(points,polygon.geometryKey,budget);if(!indices.length)continue;
+        indexCount+=indices.length;if(indexCount>MAX_TRIANGLES*3)fail('Zu viele Dreiecke für die Tiefendarstellung.');
+        minDepth=Math.min(minDepth,minZ);maxDepth=Math.max(maxDepth,maxZ);
+        const item={points,indices,color:rgb(polygon.color),alpha};
+        if(alpha===1)opaque.push(item);
+        else{
+          item.depth=Number.isFinite(polygon.depth)?polygon.depth:points.reduce((sum,point)=>sum+point[2]/points.length,0);
+          translucent.push(item);
+        }
+      }
+      if(!indexCount){
+        if(renderer&&(renderer.canvas.width>1||renderer.canvas.height>1)){renderer.canvas.width=renderer.canvas.height=1;}
+        software=null;
+        lastStatus={mode:'canvas',reason:''};
+        return true;
+      }
+      const prepared=opaque.concat(translucent.sort((a,b)=>a.depth-b.depth));
+      stage='Tiefenkoordinaten';
+      const middle=minDepth/2+maxDepth/2,range=maxDepth/2-minDepth/2;
+      if(indexCount&&(!Number.isFinite(middle)||!Number.isFinite(range)))return fallback('Tiefenkoordinaten: Ungültiger Tiefenbereich.');
+      stage='WebGL';
+      try{
+        const state=getRenderer();if(!state)fail('WebGL-Kontext fehlt.');
+        renderGL(ctx,state,prepared,indexCount,width,height,dpr,middle,range,interactive);
+        lastStatus={mode:'webgl',reason:''};return true;
+      }catch(error){webglReason=String(error&&error.message||error).replace(/\s+/g,' ').slice(0,320);}
+      stage='Software-Tiefenpuffer';
+      renderSoftware(ctx,prepared,width,height,dpr,middle,range,interactive);
+      lastStatus={mode:'software',reason:'WebGL-Fallback: '+webglReason};
+      return true;
+    }catch(error){
+      if(stage==='Triangulation'){
+        if(currentPolygon?.kind)stage+=' '+currentPolygon.kind;
+        if(currentPolygon?.face!==undefined)stage+=' / Fläche '+currentPolygon.face;
+      }
+      return fallback(stage+': '+(error&&error.message||String(error))+(webglReason?' (WebGL: '+webglReason+')':''));
+    }
+  }
+  return Object.freeze({draw,triangulate,status});
+});
+</script>
+<script id="side-duct-geometry-engine">
+/* Open, parametrically cut side connections for straight ducts. */
+(function(root,factory){
+  const api=factory();
+  if(typeof module==='object'&&module.exports)module.exports=api;
+  root.VentSideDuctGeometry=api;
+})(globalThis,function(){
+  'use strict';
+  const SEGMENTS=32,limit=24,clearance=.1,epsilon=1e-8,maxSize=1e9;
+  const sides={
+    links:{normal:[0,1,0],up:[0,0,1],across:[0,0,1],axialWidth:true},
+    rechts:{normal:[0,-1,0],up:[0,0,1],across:[0,0,1],axialWidth:true},
+    oben:{normal:[0,0,1],up:[-1,0,0],across:[0,1,0],axialWidth:false},
+    unten:{normal:[0,0,-1],up:[1,0,0],across:[0,1,0],axialWidth:false}
+  };
+  const supports=kind=>kind==='kpipe'||kind==='rpipe';
+  const withoutOpenings=(kind,p)=>supports(kind)&&p&&
+    (p.sidePorts===undefined||Array.isArray(p.sidePorts)&&!p.sidePorts.length);
+  const validSize=value=>Number.isFinite(value)&&value>0&&value<=maxSize;
+  const dot=(a,b)=>a.reduce((sum,value,i)=>sum+value*b[i],0);
+  const distance=(a,b)=>Math.hypot(...a.map((value,i)=>value-b[i]));
+  const between=(a,b,t)=>a.map((value,i)=>value+(b[i]-value)*t);
+  const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+  const unitOffset=(x,y,n,t,depth)=>[x,n[1]*depth+t[1]*y,n[2]*depth+t[2]*y];
+
+  function ring(kind,p){
+    if(kind==='kpipe'){
+      const b=p.b/2,h=p.h/2;
+      return [[0,b,h],[0,-b,h],[0,-b,-h],[0,b,-h]];
+    }
+    return Array.from({length:SEGMENTS},(_,i)=>{
+      const angle=i*2*Math.PI/SEGMENTS;
+      // These match the original duct's 32-sided end profiles.
+      return [0,p.dn/2*Math.cos(angle),p.dn/2*Math.sin(angle)];
+    });
+  }
+
+  function extent(polygon){
+    return [0,1].map(axis=>[Math.min(...polygon.map(point=>point[axis])),Math.max(...polygon.map(point=>point[axis]))]);
+  }
+
+  function clipHalfPlane(polygon,a,b,keepInside=true){
+    const dx=b[0]-a[0],dy=b[1]-a[1],length=Math.hypot(dx,dy);
+    if(length<=epsilon)return polygon;
+    const direction=keepInside?1:-1;
+    const side=point=>direction*(dx*(point[1]-a[1])-dy*(point[0]-a[0]))/length;
+    const output=[];
+    function push(point){
+      if(!output.length||distance(output.at(-1),point)>epsilon)output.push(point);
+    }
+    for(let i=0;i<polygon.length;i++){
+      const previous=polygon[(i+polygon.length-1)%polygon.length],current=polygon[i];
+      const before=side(previous),after=side(current);
+      if((before<0)!==(after<0))push(between(previous,current,before/(before-after)));
+      if(after>=0)push(current);
+    }
+    if(output.length>1&&distance(output[0],output.at(-1))<=epsilon)output.pop();
+    return output.length<3?[]:output;
+  }
+
+  function intersection(subject,clip){
+    for(let i=0;i<clip.length&&subject.length;i++){
+      subject=clipHalfPlane(subject,clip[i],clip[(i+1)%clip.length]);
+    }
+    return subject;
+  }
+
+  function overlap(a,b,tolerance=epsilon){
+    return a.every(([lo,hi],i)=>lo<=b[i][1]+tolerance&&hi>=b[i][0]-tolerance);
+  }
+
+  function subtract(subject,cut){
+    if(!overlap(extent(subject),cut.bounds)||!intersection(subject,cut.polygon).length)return [subject];
+    const fragments=[];
+    for(let i=0;i<cut.polygon.length&&subject.length;i++){
+      const a=cut.polygon[i],b=cut.polygon[(i+1)%cut.polygon.length];
+      const outside=clipHalfPlane(subject,a,b,false);
+      if(outside.length)fragments.push(outside);
+      subject=clipHalfPlane(subject,a,b);
+    }
+    return fragments;
+  }
+
+  function contoursTouch(a,b){
+    if(!overlap(extent(a),extent(b)))return false;
+    for(const contour of [a,b]){
+      for(let i=0;i<contour.length;i++){
+        const from=contour[i],to=contour[(i+1)%contour.length];
+        const normal=[to[1]-from[1],from[0]-to[0]],length=Math.hypot(...normal);
+        if(length<=epsilon)continue;
+        const axis=normal.map(value=>value/length);
+        const ax=a.map(point=>dot(point,axis)),bx=b.map(point=>dot(point,axis));
+        if(Math.max(...ax)<Math.min(...bx)-epsilon||Math.max(...bx)<Math.min(...ax)-epsilon)return false;
+      }
+    }
+    return true;
+  }
+
+  function sideError(index,message){
+    return Error('Seitenanschluss '+(index+1)+': '+message);
+  }
+
+  function openingGeometry(kind,p,config,index){
+    const side=config&&Object.hasOwn(sides,config.side)?sides[config.side]:null;
+    if(!side)throw sideError(index,'Seite auswählen.');
     const {normal,across,up,axialWidth}=side;
     const {x,offset=0,neck=0,shape,b,h,dn}=config;
     if(![x,offset,neck].every(Number.isFinite)||neck<0||neck>maxSize)
